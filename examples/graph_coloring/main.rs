@@ -174,15 +174,18 @@ fn main() {
             for run in 0..r { tasks.push((i, m, run)); }
         }
     }
-    let rows: Vec<String> = tasks.par_iter().map(|&(i, m, r)| {
+    // Resumable: results are appended as they complete; finished (instance, method, run) are skipped.
+    let done: std::collections::HashSet<String> = std::fs::read_to_string(&out).unwrap_or_default()
+        .lines().skip(1).filter_map(|l| { let c: Vec<&str> = l.split(',').collect(); (c.len() >= 7).then(|| format!("{},{},{}", c[0], c[3], c[4])) }).collect();
+    let file = std::sync::Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&out).unwrap());
+    if done.is_empty() { writeln!(file.lock().unwrap(), "instance,n,m,method,run,ub,iters").unwrap(); }
+    tasks.par_iter().for_each(|&(i, m, r)| {
         let (name, g) = &insts[i];
+        if done.contains(&format!("{},{},{}", name, m.name(), r)) { return; }
         let (ub, it) = run(m, g, budget);
         eprintln!("{name} {} run{r}: ub={ub} iters={it}", m.name());
-        format!("{name},{},{},{},{},{ub},{it}", g.n, g.m, m.name(), r)
-    }).collect();
-    let mut f = std::fs::File::create(&out).unwrap();
-    writeln!(f, "instance,n,m,method,run,ub,iters").unwrap();
-    for r in rows { writeln!(f, "{r}").unwrap(); }
+        writeln!(file.lock().unwrap(), "{name},{},{},{},{},{ub},{it}", g.n, g.m, m.name(), r).unwrap();
+    });
 }
 
 #[cfg(test)]
