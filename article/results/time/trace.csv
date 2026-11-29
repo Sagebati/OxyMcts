@@ -831,3 +831,16 @@ mulsol.i.1,mcts_full_dsatur_c0.5,1,imp,0.000071,49
 mulsol.i.1,mcts_full_dsatur_c0.5,1,end,0.000620,49
 mulsol.i.1,mcts_full_dsatur_c0.5,2,imp,0.000070,49
 mulsol.i.1,mcts_full_dsatur_c0.5,2,end,0.004630,49
+le450_25d,mcts_full_dsatur_c0.5,0,imp,0.001100,28
+le450_25d,mcts_full_dsatur_c0.5,0,imp,2.417673,27
+le450_25d,mcts_full_dsatur_c0.5,0,end,6.250525,27
+le450_25d,mcts_full_dsatur_c0.5,1,imp,0.000698,28
+le450_25d,mcts_full_dsatur_c0.5,1,imp,1.282196,27
+le450_25d,mcts_full_dsatur_c0.5,1,end,3.798011,27
+DSJC125.5,mcts_full_dsatur_c0.5,2,imp,0.000157,23
+DSJC125.5,mcts_full_dsatur_c0.5,2,imp,0.000702,21
+DSJC125.5,mcts_full_dsatur_c0.5,2,imp,0.004737,20
+DSJC125.5,mcts_full_dsatur_c0.5,2,end,13.533390,20
+le450_25d,mcts_full_dsatur_c0.5,2,imp,0.000673,28
+le450_25d,mcts_full_dsatur_c0.5,2,imp,1.180632,27
+le450_25d,mcts_full_dsatur_c0.5,2,end,4.046199,27
