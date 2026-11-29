@@ -59,7 +59,7 @@ def h2h(a, b, med):
 A = "mcts_degree_dsatur_c0.5"
 P("## Head to head on time-to-chi (median run per instance)\n")
 P(pd.DataFrame([h2h(A, b, med0) for b in methods if b != A] +
-               [h2h("tabucol", "hea", med0)] if "hea" in med0 else []).round(4).to_markdown(index=False) + "\n")
+               ([h2h("tabucol", "hea", med0)] if "hea" in med0 else [])).round(4).to_markdown(index=False) + "\n")
 
 # exact solver
 ex = end[end.method == "exact_dsatur_bb"]
