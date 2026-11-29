@@ -1,6 +1,7 @@
 //! Does MCTS help for graph colouring? Experiment driver for the article.
 //!
 //! cargo run --release --example graph_coloring -- --dir data/dimacs --budget 3 --runs 5 --out results.csv
+mod exact;
 mod heuristics;
 mod zykov;
 
@@ -8,12 +9,31 @@ use heuristics::{dsatur, greedy};
 use oxymcts::*;
 use rand::{thread_rng, Rng};
 use rayon::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::time::{Duration, Instant};
 use zykov::*;
 
-thread_local! { static BEST: Cell<usize> = Cell::new(usize::MAX); }
+thread_local! {
+    static BEST: Cell<usize> = Cell::new(usize::MAX);
+    static START: Cell<Option<Instant>> = Cell::new(None);
+    static TRACE: RefCell<Vec<(f64, usize)>> = RefCell::new(vec![]);
+    static TARGET: Cell<usize> = Cell::new(0);
+}
+
+/// Record a new upper bound (with its time since the start of the run) if it improves the incumbent.
+pub fn improve(ub: usize) {
+    BEST.with(|b| {
+        if ub < b.get() {
+            b.set(ub);
+            let t = START.with(|s| s.get().map_or(0.0, |s| s.elapsed().as_secs_f64()));
+            TRACE.with(|tr| tr.borrow_mut().push((t, ub)));
+        }
+    });
+}
+fn keep_going(start: Instant, budget: Duration) -> bool {
+    start.elapsed() < budget && BEST.with(|b| b.get()) > TARGET.with(|t| t.get())
+}
 
 /// UCT on rewards in [0,1]. Leaf reward = affine rescaling of the report's `n - ub`:
 /// 1 when the bound reaches the root clique bound, 0 when it is worse than DSATUR(root)+1.
@@ -26,7 +46,7 @@ impl Evaluator<ZykovState, f64, ()> for ZykovEvaluator {
     }
     fn evaluate_leaf(s: ZykovState, _t: &()) -> f64 {
         let ub = s.ub();
-        BEST.with(|b| b.set(b.get().min(ub)));
+        improve(ub);
         let range = (s.ub0 + 1).saturating_sub(s.lb).max(1) as f64;
         ((s.ub0 + 1) as f64 - ub as f64).max(0.0) / range
     }
@@ -60,8 +80,8 @@ type Mcts<'a, PP> = LazyMcts<'a, ZykovState, TP, PP, DefaultBackProp, ZykovEvalu
 
 fn run_mcts<PP: Playout<ZykovState, Args = ()>>(root: &ZykovState, c: f64, budget: Duration) -> (usize, u64) {
     let mut mcts = Mcts::<PP>::new(root);
-    let (start, mut it) = (Instant::now(), 0u64);
-    while start.elapsed() < budget {
+    let (start, mut it) = (START.with(|s| s.get().unwrap()), 0u64);
+    while keep_going(start, budget) {
         mcts.execute(&c, ());
         it += 1;
     }
@@ -74,6 +94,7 @@ pub enum Method {
     RandDsatur,
     RandGreedy,
     WalkDsatur,
+    Exact,
     Mcts(Branching, PlayoutKind, f64),
 }
 #[derive(Clone, Copy, Debug)]
@@ -86,6 +107,7 @@ impl Method {
             Method::RandDsatur => "restart_dsatur".into(),
             Method::RandGreedy => "restart_seq".into(),
             Method::WalkDsatur => "zykov_walk_dsatur".into(),
+            Method::Exact => "exact_dsatur_bb".into(),
             Method::Mcts(b, p, c) => format!("mcts_{:?}_{:?}_c{}", b, p, c).to_lowercase(),
         }
     }
@@ -93,16 +115,24 @@ impl Method {
 
 fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
     BEST.with(|b| b.set(usize::MAX));
+    TRACE.with(|t| t.borrow_mut().clear());
+    START.with(|s| s.set(Some(Instant::now())));
+    let start = START.with(|s| s.get().unwrap());
     let mut rng = thread_rng();
     let root_of = |b| ZykovState::new(g, b);
     match m {
-        Method::Dsatur => (dsatur(&root_of(Branching::Degree), &mut rng, false).0, 1),
+        Method::Dsatur => { improve(dsatur(&root_of(Branching::Degree), &mut rng, false).0); (BEST.with(|b| b.get()), 1) }
+        Method::Exact => {
+            let lb = root_of(Branching::Degree).lb;
+            let (ub, proved) = exact::dsatur_bb(g, lb, start + budget);
+            (ub, proved as u64) // iters column = 1 if optimality proved
+        }
         Method::RandDsatur | Method::RandGreedy | Method::WalkDsatur => {
             let root = root_of(Branching::Degree);
-            let mut best = root.ub0; // every method is seeded with the DSATUR bound
-            let (start, mut it) = (Instant::now(), 0);
+            improve(root.ub0); // every method is seeded with the DSATUR bound
+            let mut it = 0;
             let depth_max = root.n0.saturating_sub(root.lb).max(1);
-            while start.elapsed() < budget {
+            while keep_going(start, budget) {
                 let ub = match m {
                     Method::RandDsatur => dsatur(&root, &mut rng, true).0,
                     Method::RandGreedy => greedy(&root, &mut rng).0,
@@ -112,14 +142,14 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
                         if s.is_final() { s.n_alive } else { dsatur(&s, &mut rng, true).0 }
                     }
                 };
-                best = best.min(ub);
+                improve(ub);
                 it += 1;
             }
-            (best, it)
+            (BEST.with(|b| b.get()), it)
         }
         Method::Mcts(b, p, c) => {
             let root = root_of(b);
-            BEST.with(|x| x.set(root.ub0)); // same DSATUR seed as the baselines
+            improve(root.ub0); // same DSATUR seed as the baselines
             match p {
                 PlayoutKind::Random => run_mcts::<DefaultPlayout>(&root, c, budget),
                 PlayoutKind::Greedy => run_mcts::<GreedyPlayout>(&root, c, budget),
@@ -143,7 +173,15 @@ fn main() {
     let only = arg(&args, "--only", "");
     let out = arg(&args, "--out", "results.csv");
     let cs: Vec<f64> = arg(&args, "--c", "0.1,0.5,1.41").split(',').map(|x| x.parse().unwrap()).collect();
-    rayon::ThreadPoolBuilder::new().num_threads(threads).build_global().unwrap();
+    let method_filter = arg(&args, "--methods", "");
+    let targets: std::collections::HashMap<String, usize> = match arg(&args, "--targets", "").as_str() {
+        "" => Default::default(),
+        f => std::fs::read_to_string(f).unwrap().lines()
+            .filter_map(|l| { let mut c = l.split(','); Some((c.next()?.to_string(), c.next()?.trim().parse().ok()?)) }).collect(),
+    };
+    let trace_out = arg(&args, "--trace", "");
+    // big stacks: the exact branch and bound recurses once per vertex
+    rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(256 << 20).build_global().unwrap();
 
     let mut methods = vec![Method::Dsatur, Method::RandDsatur, Method::RandGreedy, Method::WalkDsatur];
     for &c in &cs {
@@ -154,6 +192,10 @@ fn main() {
     methods.push(Method::Mcts(Branching::Degree, PlayoutKind::Random, c0));
     methods.push(Method::Mcts(Branching::Dutton, PlayoutKind::Dsatur, c0));
     methods.push(Method::Mcts(Branching::Full, PlayoutKind::Dsatur, c0));
+    methods.push(Method::Exact);
+    if !method_filter.is_empty() {
+        methods.retain(|m| method_filter.split(',').any(|f| f == m.name()));
+    }
 
     let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
         .filter(|p| p.extension().map_or(false, |e| e == "col")).collect();
@@ -170,7 +212,7 @@ fn main() {
     let mut tasks = vec![];
     for (i, _) in insts.iter().enumerate() {
         for &m in &methods {
-            let r = if matches!(m, Method::Dsatur) { 1 } else { runs };
+            let r = if matches!(m, Method::Dsatur | Method::Exact) { 1 } else { runs };
             for run in 0..r { tasks.push((i, m, run)); }
         }
     }
@@ -179,10 +221,25 @@ fn main() {
         .lines().skip(1).filter_map(|l| { let c: Vec<&str> = l.split(',').collect(); (c.len() >= 7).then(|| format!("{},{},{}", c[0], c[3], c[4])) }).collect();
     let file = std::sync::Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&out).unwrap());
     if done.is_empty() { writeln!(file.lock().unwrap(), "instance,n,m,method,run,ub,iters").unwrap(); }
+    let tfile = (!trace_out.is_empty()).then(|| {
+        let fresh = !std::path::Path::new(&trace_out).exists();
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&trace_out).unwrap();
+        if fresh { writeln!(f, "instance,method,run,kind,t,ub").unwrap(); }
+        std::sync::Mutex::new(f)
+    });
     tasks.par_iter().for_each(|&(i, m, r)| {
         let (name, g) = &insts[i];
         if done.contains(&format!("{},{},{}", name, m.name(), r)) { return; }
+        TARGET.with(|t| t.set(*targets.get(name).unwrap_or(&0)));
         let (ub, it) = run(m, g, budget);
+        let total = START.with(|s| s.get().unwrap().elapsed().as_secs_f64());
+        if let Some(tf) = &tfile {
+            let mut f = tf.lock().unwrap();
+            let mut buf = String::new();
+            TRACE.with(|tr| for (t, u) in tr.borrow().iter() { buf += &format!("{name},{},{r},imp,{t:.6},{u}\n", m.name()); });
+            buf += &format!("{name},{},{r},end,{total:.6},{ub}\n", m.name());
+            f.write_all(buf.as_bytes()).unwrap();
+        }
         eprintln!("{name} {} run{r}: ub={ub} iters={it}", m.name());
         writeln!(file.lock().unwrap(), "{name},{},{},{},{},{ub},{it}", g.n, g.m, m.name(), r).unwrap();
     });
