@@ -2,3 +2,5 @@
 Cargo.lock
 .idea
 
+data/dimacs/
+article/results/*.log

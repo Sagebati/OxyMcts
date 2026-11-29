@@ -1,0 +1,232 @@
+//! Does MCTS help for graph colouring? Experiment driver for the article.
+//!
+//! cargo run --release --example graph_coloring -- --dir data/dimacs --budget 3 --runs 5 --out results.csv
+mod heuristics;
+mod zykov;
+
+use heuristics::{dsatur, greedy};
+use oxymcts::*;
+use rand::{thread_rng, Rng};
+use rayon::prelude::*;
+use std::cell::Cell;
+use std::io::Write;
+use std::time::{Duration, Instant};
+use zykov::*;
+
+thread_local! { static BEST: Cell<usize> = Cell::new(usize::MAX); }
+
+/// UCT on rewards in [0,1]. Leaf reward = affine rescaling of the report's `n - ub`:
+/// 1 when the bound reaches the root clique bound, 0 when it is worse than DSATUR(root)+1.
+pub struct ZykovEvaluator;
+impl Evaluator<ZykovState, f64, ()> for ZykovEvaluator {
+    type Args = f64;
+    type EvalResult = f64;
+    fn eval_child(child: &LazyMctsNode<ZykovState, f64, ()>, _t: &(), parent_visits: Nat, &c: &f64) -> Num {
+        uct_value(parent_visits, child.sum_rewards, child.n_visits, c)
+    }
+    fn evaluate_leaf(s: ZykovState, _t: &()) -> f64 {
+        let ub = s.ub();
+        BEST.with(|b| b.set(b.get().min(ub)));
+        let range = (s.ub0 + 1).saturating_sub(s.lb).max(1) as f64;
+        ((s.ub0 + 1) as f64 - ub as f64).max(0.0) / range
+    }
+}
+
+/// Report 3.2.1: Seq in place of the random playout.
+pub struct GreedyPlayout;
+impl Playout<ZykovState> for GreedyPlayout {
+    type Args = ();
+    fn playout(mut s: ZykovState, _: ()) -> ZykovState {
+        if !s.is_final() {
+            s.forced_ub = Some(greedy(&s, &mut thread_rng()).0);
+        }
+        s
+    }
+}
+/// Report 3.2.2: deterministic DSATUR playout.
+pub struct DsaturPlayout;
+impl Playout<ZykovState> for DsaturPlayout {
+    type Args = ();
+    fn playout(mut s: ZykovState, _: ()) -> ZykovState {
+        if !s.is_final() {
+            s.forced_ub = Some(dsatur(&s, &mut thread_rng(), false).0);
+        }
+        s
+    }
+}
+
+type TP = DefaultLazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>;
+type Mcts<'a, PP> = LazyMcts<'a, ZykovState, TP, PP, DefaultBackProp, ZykovEvaluator, (), f64>;
+
+fn run_mcts<PP: Playout<ZykovState, Args = ()>>(root: &ZykovState, c: f64, budget: Duration) -> (usize, u64) {
+    let mut mcts = Mcts::<PP>::new(root);
+    let (start, mut it) = (Instant::now(), 0u64);
+    while start.elapsed() < budget {
+        mcts.execute(&c, ());
+        it += 1;
+    }
+    (BEST.with(|b| b.get()), it)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Method {
+    Dsatur,
+    RandDsatur,
+    RandGreedy,
+    WalkDsatur,
+    Mcts(Branching, PlayoutKind, f64),
+}
+#[derive(Clone, Copy, Debug)]
+pub enum PlayoutKind { Random, Greedy, Dsatur }
+
+impl Method {
+    fn name(&self) -> String {
+        match self {
+            Method::Dsatur => "dsatur".into(),
+            Method::RandDsatur => "restart_dsatur".into(),
+            Method::RandGreedy => "restart_seq".into(),
+            Method::WalkDsatur => "zykov_walk_dsatur".into(),
+            Method::Mcts(b, p, c) => format!("mcts_{:?}_{:?}_c{}", b, p, c).to_lowercase(),
+        }
+    }
+}
+
+fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
+    BEST.with(|b| b.set(usize::MAX));
+    let mut rng = thread_rng();
+    let root_of = |b| ZykovState::new(g, b);
+    match m {
+        Method::Dsatur => (dsatur(&root_of(Branching::Degree), &mut rng, false).0, 1),
+        Method::RandDsatur | Method::RandGreedy | Method::WalkDsatur => {
+            let root = root_of(Branching::Degree);
+            let mut best = root.ub0; // every method is seeded with the DSATUR bound
+            let (start, mut it) = (Instant::now(), 0);
+            let depth_max = root.n0.saturating_sub(root.lb).max(1);
+            while start.elapsed() < budget {
+                let ub = match m {
+                    Method::RandDsatur => dsatur(&root, &mut rng, true).0,
+                    Method::RandGreedy => greedy(&root, &mut rng).0,
+                    _ => {
+                        let mut s = root.clone();
+                        random_walk(&mut s, rng.gen_range(0..=depth_max), &mut rng);
+                        if s.is_final() { s.n_alive } else { dsatur(&s, &mut rng, true).0 }
+                    }
+                };
+                best = best.min(ub);
+                it += 1;
+            }
+            (best, it)
+        }
+        Method::Mcts(b, p, c) => {
+            let root = root_of(b);
+            BEST.with(|x| x.set(root.ub0)); // same DSATUR seed as the baselines
+            match p {
+                PlayoutKind::Random => run_mcts::<DefaultPlayout>(&root, c, budget),
+                PlayoutKind::Greedy => run_mcts::<GreedyPlayout>(&root, c, budget),
+                PlayoutKind::Dsatur => run_mcts::<DsaturPlayout>(&root, c, budget),
+            }
+        }
+    }
+}
+
+fn arg(args: &[String], key: &str, default: &str) -> String {
+    args.iter().position(|a| a == key).map(|i| args[i + 1].clone()).unwrap_or(default.into())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let dir = arg(&args, "--dir", "data/dimacs");
+    let budget = Duration::from_secs_f64(arg(&args, "--budget", "3").parse().unwrap());
+    let runs: usize = arg(&args, "--runs", "5").parse().unwrap();
+    let max_n: usize = arg(&args, "--max-n", "500").parse().unwrap();
+    let threads: usize = arg(&args, "--threads", "3").parse().unwrap();
+    let only = arg(&args, "--only", "");
+    let out = arg(&args, "--out", "results.csv");
+    let cs: Vec<f64> = arg(&args, "--c", "0.1,0.5,1.41").split(',').map(|x| x.parse().unwrap()).collect();
+    rayon::ThreadPoolBuilder::new().num_threads(threads).build_global().unwrap();
+
+    let mut methods = vec![Method::Dsatur, Method::RandDsatur, Method::RandGreedy, Method::WalkDsatur];
+    for &c in &cs {
+        methods.push(Method::Mcts(Branching::Degree, PlayoutKind::Dsatur, c));
+    }
+    let c0 = cs[cs.len() / 2];
+    methods.push(Method::Mcts(Branching::Degree, PlayoutKind::Greedy, c0));
+    methods.push(Method::Mcts(Branching::Degree, PlayoutKind::Random, c0));
+    methods.push(Method::Mcts(Branching::Dutton, PlayoutKind::Dsatur, c0));
+    methods.push(Method::Mcts(Branching::Full, PlayoutKind::Dsatur, c0));
+
+    let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
+        .filter(|p| p.extension().map_or(false, |e| e == "col")).collect();
+    files.sort();
+    let mut insts = vec![];
+    for p in files {
+        let name = p.file_stem().unwrap().to_string_lossy().to_string();
+        if !only.is_empty() && !only.split(',').any(|o| o == name) { continue; }
+        let g = Graph::parse_dimacs(p.to_str().unwrap());
+        if g.n <= max_n { insts.push((name, g)); }
+    }
+    eprintln!("{} instances, {} methods, {} runs, {:?} budget", insts.len(), methods.len(), runs, budget);
+
+    let mut tasks = vec![];
+    for (i, _) in insts.iter().enumerate() {
+        for &m in &methods {
+            let r = if matches!(m, Method::Dsatur) { 1 } else { runs };
+            for run in 0..r { tasks.push((i, m, run)); }
+        }
+    }
+    let rows: Vec<String> = tasks.par_iter().map(|&(i, m, r)| {
+        let (name, g) = &insts[i];
+        let (ub, it) = run(m, g, budget);
+        eprintln!("{name} {} run{r}: ub={ub} iters={it}", m.name());
+        format!("{name},{},{},{},{},{ub},{it}", g.n, g.m, m.name(), r)
+    }).collect();
+    let mut f = std::fs::File::create(&out).unwrap();
+    writeln!(f, "instance,n,m,method,run,ub,iters").unwrap();
+    for r in rows { writeln!(f, "{r}").unwrap(); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proper_on_original(g: &Graph, s: &ZykovState, col: &[usize]) -> bool {
+        let find = |mut v: usize| { while s.rep[v] as usize != v { v = s.rep[v] as usize } v };
+        for u in 0..g.n {
+            for v in 0..g.n {
+                if g.adj[u * g.words + v / 64] >> (v % 64) & 1 == 1 && col[find(u)] == col[find(v)] {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// A colouring of any Zykov-reduced graph, lifted through the merges, must be proper on G.
+    #[test]
+    fn reduced_colourings_are_proper_and_bounds_valid() {
+        for (file, chi) in [("queen5_5", 5), ("myciel4", 5), ("queen6_6", 7), ("le450_5a", 5)] {
+            let p = format!("data/dimacs/{file}.col");
+            if !std::path::Path::new(&p).exists() { continue; }
+            let g = Graph::parse_dimacs(&p);
+            let mut rng = thread_rng();
+            for b in [Branching::Degree, Branching::Dutton] {
+                for _ in 0..30 {
+                    let mut s = ZykovState::new(&g, b);
+                    random_walk(&mut s, rng.gen_range(0..40), &mut rng);
+                    let (ub, col) = if s.clique { (s.n_alive, (0..g.n).collect()) } else { dsatur(&s, &mut rng, true) };
+                    assert!(ub >= chi, "{}: ub {} < chi {}", file, ub, chi);
+                    assert!(proper_on_original(&g, &s, &col), "{}: improper lifted colouring", file);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mcts_never_beats_chi() {
+        let p = "data/dimacs/myciel4.col";
+        if !std::path::Path::new(p).exists() { return; }
+        let g = Graph::parse_dimacs(p);
+        let (ub, it) = run(Method::Mcts(Branching::Degree, PlayoutKind::Dsatur, 0.5), &g, Duration::from_millis(300));
+        assert!(ub >= 5 && it > 0);
+    }
+}

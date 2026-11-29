@@ -1,0 +1,281 @@
+//! Graph colouring seen as a one-player game (Zykov operations), following the internship report.
+//!
+//! * A *move* is `(u, v, Contraction | Addition)` for two non-adjacent vertices.
+//!   Contraction: `u` and `v` must get the same colour (merge them).
+//!   Addition: `u` and `v` must get different colours (add the edge).
+//! * The game ends when the graph is a clique; its size is then an upper bound on chi(G).
+//! * `forced_ub` lets a playout (greedy / DSATUR) end the game early with the colouring it found
+//!   on the reduced graph: a proper colouring of the reduced graph is a proper colouring of G.
+use oxymcts::GameTrait;
+use rand::seq::SliceRandom;
+use rand::Rng;
+use std::fs;
+
+#[derive(Clone)]
+pub struct Graph {
+    pub n: usize,
+    pub m: usize,
+    pub words: usize,
+    pub adj: Vec<u64>,
+}
+
+impl Graph {
+    pub fn parse_dimacs(path: &str) -> Graph {
+        let txt = fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let mut n = 0;
+        let mut edges = vec![];
+        for line in txt.lines() {
+            let mut it = line.split_whitespace();
+            match it.next() {
+                Some("p") => {
+                    it.next();
+                    n = it.next().unwrap().parse().unwrap();
+                }
+                Some("e") => {
+                    let a: usize = it.next().unwrap().parse().unwrap();
+                    let b: usize = it.next().unwrap().parse().unwrap();
+                    if a != b {
+                        edges.push((a - 1, b - 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let words = (n + 63) / 64;
+        let mut adj = vec![0u64; n * words];
+        for &(a, b) in &edges {
+            adj[a * words + b / 64] |= 1 << (b % 64);
+            adj[b * words + a / 64] |= 1 << (a % 64);
+        }
+        let m = adj.iter().map(|w| w.count_ones() as usize).sum::<usize>() / 2;
+        Graph { n, m, words, adj }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Branching {
+    /// every non-adjacent pair x {Contraction, Addition} (huge branching factor)
+    Full,
+    /// report 3.3.1.1: one pair (max degree), two moves -> binary tree
+    Degree,
+    /// report 3.3.1.2: pair with the most common neighbours (Dutton & Brigham)
+    Dutton,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ZMove {
+    pub u: u16,
+    pub v: u16,
+    pub contract: bool,
+}
+
+#[derive(Clone)]
+pub struct ZykovState {
+    pub n0: usize,
+    pub words: usize,
+    pub adj: Vec<u64>,
+    pub alive: Vec<u64>,
+    pub n_alive: usize,
+    /// `rep[v]` = vertex that absorbed `v` (itself if alive). Used to rebuild colourings in tests.
+    pub rep: Vec<u16>,
+    pub clique: bool,
+    pub forced_ub: Option<usize>,
+    pub branching: Branching,
+    /// reward normalisation: DSATUR bound and clique lower bound at the root
+    pub ub0: usize,
+    pub lb: usize,
+}
+
+#[inline]
+fn bits(row: &[u64]) -> impl Iterator<Item = usize> + '_ {
+    row.iter().enumerate().flat_map(|(wi, &w)| {
+        let mut w = w;
+        std::iter::from_fn(move || {
+            if w == 0 {
+                None
+            } else {
+                let b = w.trailing_zeros() as usize;
+                w &= w - 1;
+                Some(wi * 64 + b)
+            }
+        })
+    })
+}
+
+impl ZykovState {
+    pub fn new(g: &Graph, branching: Branching) -> Self {
+        let mut alive = vec![0u64; g.words];
+        for v in 0..g.n {
+            alive[v / 64] |= 1 << (v % 64);
+        }
+        let mut s = ZykovState {
+            n0: g.n,
+            words: g.words,
+            adj: g.adj.clone(),
+            alive,
+            n_alive: g.n,
+            rep: (0..g.n as u16).collect(),
+            clique: false,
+            forced_ub: None,
+            branching,
+            ub0: g.n,
+            lb: 1,
+        };
+        s.clique = s.compute_clique();
+        s.lb = s.greedy_clique();
+        s.ub0 = crate::heuristics::dsatur(&s, &mut rand::thread_rng(), false).0;
+        s
+    }
+
+    #[inline]
+    pub fn row(&self, v: usize) -> &[u64] {
+        &self.adj[v * self.words..(v + 1) * self.words]
+    }
+    #[inline]
+    pub fn degree(&self, v: usize) -> usize {
+        self.row(v).iter().map(|w| w.count_ones() as usize).sum()
+    }
+    #[inline]
+    pub fn adjacent(&self, u: usize, v: usize) -> bool {
+        self.adj[u * self.words + v / 64] >> (v % 64) & 1 == 1
+    }
+    pub fn alive_vertices(&self) -> Vec<usize> {
+        bits(&self.alive).collect()
+    }
+    pub fn ub(&self) -> usize {
+        self.forced_ub.unwrap_or(self.n_alive)
+    }
+
+    fn compute_clique(&self) -> bool {
+        bits(&self.alive).all(|v| self.degree(v) + 1 == self.n_alive)
+    }
+
+    /// Cheap greedy clique (lower bound on chi), highest-degree-first.
+    fn greedy_clique(&self) -> usize {
+        let mut vs = self.alive_vertices();
+        vs.sort_by_key(|&v| std::cmp::Reverse(self.degree(v)));
+        let mut cand = self.alive.clone();
+        let mut size = 0;
+        for v in vs {
+            if cand[v / 64] >> (v % 64) & 1 == 1 {
+                size += 1;
+                for (c, r) in cand.iter_mut().zip(self.row(v)) {
+                    *c &= r;
+                }
+            }
+        }
+        size
+    }
+
+    fn non_neighbours(&self, u: usize) -> impl Iterator<Item = usize> + '_ {
+        let row = self.row(u);
+        bits(&self.alive).filter(move |&v| v != u && row[v / 64] >> (v % 64) & 1 == 0)
+    }
+
+    fn degree_pair(&self) -> Option<(usize, usize)> {
+        let (mut bu, mut bd) = (usize::MAX, 0);
+        for u in bits(&self.alive) {
+            let d = self.degree(u);
+            if d + 1 < self.n_alive && (bu == usize::MAX || d > bd) {
+                bu = u;
+                bd = d;
+            }
+        }
+        if bu == usize::MAX {
+            return None;
+        }
+        let v = self.non_neighbours(bu).max_by_key(|&v| (self.degree(v), std::cmp::Reverse(v)))?;
+        Some((bu, v))
+    }
+
+    fn dutton_pair(&self) -> Option<(usize, usize)> {
+        let mut best = None;
+        let mut best_s = 0;
+        for u in bits(&self.alive) {
+            for v in self.non_neighbours(u).filter(|&v| v > u) {
+                let s: u32 = self.row(u).iter().zip(self.row(v)).map(|(a, b)| (a & b).count_ones()).sum();
+                if best.is_none() || s as usize > best_s {
+                    best = Some((u, v));
+                    best_s = s as usize;
+                }
+            }
+        }
+        best
+    }
+}
+
+impl GameTrait for ZykovState {
+    type Player = ();
+    type Move = ZMove;
+
+    fn legals_moves(&self) -> Vec<ZMove> {
+        if self.is_final() {
+            return vec![];
+        }
+        let two = |(u, v): (usize, usize)| {
+            vec![
+                ZMove { u: u as u16, v: v as u16, contract: true },
+                ZMove { u: u as u16, v: v as u16, contract: false },
+            ]
+        };
+        match self.branching {
+            Branching::Degree => self.degree_pair().map(two).unwrap_or_default(),
+            Branching::Dutton => self.dutton_pair().map(two).unwrap_or_default(),
+            Branching::Full => {
+                let mut out = vec![];
+                for u in bits(&self.alive) {
+                    for v in self.non_neighbours(u).filter(|&v| v > u) {
+                        out.extend(two((u, v)));
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    fn player_turn(&self) {}
+    /// Not used by the default policies (they never look at it).
+    fn hash(&self) -> u64 {
+        self.n_alive as u64
+    }
+    fn is_final(&self) -> bool {
+        self.forced_ub.is_some() || self.clique
+    }
+
+    fn do_move(&mut self, m: &ZMove) {
+        let (u, v) = (m.u as usize, m.v as usize);
+        let w = self.words;
+        if m.contract {
+            // merge v into u
+            let nv: Vec<usize> = bits(self.row(v)).collect();
+            for x in nv {
+                self.adj[x * w + v / 64] &= !(1 << (v % 64));
+                self.adj[x * w + u / 64] |= 1 << (u % 64);
+                self.adj[u * w + x / 64] |= 1 << (x % 64);
+            }
+            for k in 0..w {
+                self.adj[v * w + k] = 0;
+            }
+            self.alive[v / 64] &= !(1 << (v % 64));
+            self.rep[v] = u as u16;
+            self.n_alive -= 1;
+        } else {
+            self.adj[u * w + v / 64] |= 1 << (v % 64);
+            self.adj[v * w + u / 64] |= 1 << (u % 64);
+        }
+        self.clique = self.compute_clique();
+    }
+
+    fn get_winner(&self) {}
+}
+
+/// Random binary-tree-style walk used by a baseline: apply `k` random Zykov moves.
+pub fn random_walk<R: Rng>(s: &mut ZykovState, k: usize, rng: &mut R) {
+    for _ in 0..k {
+        let mv = s.legals_moves();
+        match mv.choose(rng) {
+            Some(m) => s.do_move(m),
+            None => break,
+        }
+    }
+}
