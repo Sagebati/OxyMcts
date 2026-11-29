@@ -1725,3 +1725,7 @@ flat300_20_0,300,21375,mcts_degree_tabu_c0.5,2,20,22
 flat300_20_0,300,21375,mcts_full_tabu_c0.5,0,20,1
 flat300_20_0,300,21375,mcts_full_tabu_c0.5,1,20,6
 flat300_20_0,300,21375,mcts_full_tabu_c0.5,2,20,1
+le450_25c,450,17343,mcts_degree_tabu_c0.5,1,27,2211
+DSJC125.5,125,3891,zykov_walk_tabu,0,18,6045
+queen11_11,121,1980,zykov_walk_tabu,0,12,7898
+DSJC125.5,125,3891,zykov_walk_tabu,1,17,1026
