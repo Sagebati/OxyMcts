@@ -81,7 +81,12 @@ type Mcts<'a, PP> = LazyMcts<'a, ZykovState, TP, PP, DefaultBackProp, ZykovEvalu
 fn run_mcts<PP: Playout<ZykovState, Args = ()>>(root: &ZykovState, c: f64, budget: Duration) -> (usize, u64) {
     let mut mcts = Mcts::<PP>::new(root);
     let (start, mut it) = (START.with(|s| s.get().unwrap()), 0u64);
-    while keep_going(start, budget) {
+    // Each node stores its unexpanded moves; with full branching that is ~n^2 moves per node, so the
+    // tree is capped at MEM_CAP bytes (one node per iteration at most). Binary trees never hit it.
+    const MEM_CAP: u64 = 1_500_000_000;
+    let per_node = (root.legals_moves().len() * std::mem::size_of::<ZMove>() + 256) as u64;
+    let max_iters = MEM_CAP / per_node;
+    while keep_going(start, budget) && it < max_iters {
         mcts.execute(&c, ());
         it += 1;
     }
