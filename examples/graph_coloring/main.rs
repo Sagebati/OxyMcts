@@ -3,6 +3,7 @@
 //! cargo run --release --example graph_coloring -- --dir data/dimacs --budget 3 --runs 5 --out results.csv
 mod exact;
 mod heuristics;
+mod sota;
 mod zykov;
 
 use heuristics::{dsatur, greedy};
@@ -100,6 +101,8 @@ pub enum Method {
     RandGreedy,
     WalkDsatur,
     Exact,
+    TabuCol,
+    Hea,
     Mcts(Branching, PlayoutKind, f64),
 }
 #[derive(Clone, Copy, Debug)]
@@ -113,6 +116,8 @@ impl Method {
             Method::RandGreedy => "restart_seq".into(),
             Method::WalkDsatur => "zykov_walk_dsatur".into(),
             Method::Exact => "exact_dsatur_bb".into(),
+            Method::TabuCol => "tabucol".into(),
+            Method::Hea => "hea".into(),
             Method::Mcts(b, p, c) => format!("mcts_{:?}_{:?}_c{}", b, p, c).to_lowercase(),
         }
     }
@@ -127,6 +132,16 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
     let root_of = |b| ZykovState::new(g, b);
     match m {
         Method::Dsatur => { improve(dsatur(&root_of(Branching::Degree), &mut rng, false).0); (BEST.with(|b| b.get()), 1) }
+        Method::TabuCol | Method::Hea => {
+            let root = root_of(Branching::Degree);
+            improve(root.ub0); // same DSATUR seed
+            let col = dsatur(&root, &mut rng, false).1;
+            let lists = sota::Lists::new(g);
+            let k = root.ub0.saturating_sub(1);
+            let it = if matches!(m, Method::TabuCol) { sota::tabucol(&lists, col, k, start, budget, &mut rng) }
+                     else { sota::hea(&lists, col, k, start, budget, &mut rng) };
+            (BEST.with(|b| b.get()), it)
+        }
         Method::Exact => {
             let lb = root_of(Branching::Degree).lb;
             let (ub, proved) = exact::dsatur_bb(g, lb, start + budget);
@@ -198,6 +213,8 @@ fn main() {
     methods.push(Method::Mcts(Branching::Dutton, PlayoutKind::Dsatur, c0));
     methods.push(Method::Mcts(Branching::Full, PlayoutKind::Dsatur, c0));
     methods.push(Method::Exact);
+    methods.push(Method::TabuCol);
+    methods.push(Method::Hea);
     if !method_filter.is_empty() {
         methods.retain(|m| method_filter.split(',').any(|f| f == m.name()));
     }
@@ -283,6 +300,18 @@ mod tests {
                     assert!(proper_on_original(&g, &s, &col), "{}: improper lifted colouring", file);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn sota_bounds_valid() {
+        let p = "data/dimacs/queen6_6.col";
+        if !std::path::Path::new(p).exists() { return; }
+        let g = Graph::parse_dimacs(p);
+        for m in [Method::TabuCol, Method::Hea] {
+            TARGET.with(|t| t.set(7));
+            let (ub, _) = run(m, &g, Duration::from_millis(2000));
+            assert!(ub >= 7, "{:?} gave {}", m, ub);
         }
     }
 

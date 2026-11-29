@@ -15,7 +15,7 @@ imp["gap"] = imp.ub - imp.instance.map(best)
 end["gap"] = end.ub - end.instance.map(best)
 assert (end.gap >= 0).all(), end[end.gap < 0]
 methods = ["dsatur", "restart_dsatur", "zykov_walk_dsatur", "mcts_degree_dsatur_c0.5",
-           "mcts_dutton_dsatur_c0.5", "mcts_full_dsatur_c0.5", "exact_dsatur_bb"]
+           "mcts_dutton_dsatur_c0.5", "mcts_full_dsatur_c0.5", "exact_dsatur_bb", "tabucol", "hea"]
 methods = [m for m in methods if m in set(end.method)]
 insts = sorted(set(end.instance))
 INF = np.inf
@@ -59,7 +59,7 @@ def h2h(a, b, med):
 A = "mcts_degree_dsatur_c0.5"
 P("## Head to head on time-to-chi (median run per instance)\n")
 P(pd.DataFrame([h2h(A, b, med0) for b in methods if b != A] +
-               [h2h("mcts_full_dsatur_c0.5", "exact_dsatur_bb", med0)]).round(4).to_markdown(index=False) + "\n")
+               [h2h("tabucol", "hea", med0)] if "hea" in med0 else []).round(4).to_markdown(index=False) + "\n")
 
 # exact solver
 ex = end[end.method == "exact_dsatur_bb"]

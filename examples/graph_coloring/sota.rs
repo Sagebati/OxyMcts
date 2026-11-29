@@ -1,0 +1,171 @@
+//! State-of-the-art style local search references, run under the same protocol as the MCTS:
+//! * TabuCol (Hertz & de Werra 1987) with the Galinier & Hao (1999) dynamic tenure
+//!   tt = rand(0..10) + 0.6 * |conflicting vertices|, k decreased each time a legal k-colouring is found.
+//! * HEA (Galinier & Hao 1999): population of 10, GPX crossover, TabuCol on every offspring.
+//! Every legal colouring is reported through `crate::improve`; the loop stops with `crate::keep_going`.
+use crate::zykov::Graph;
+use rand::Rng;
+use std::time::{Duration, Instant};
+
+pub struct Lists(pub Vec<Vec<u32>>);
+impl Lists {
+    pub fn new(g: &Graph) -> Lists {
+        Lists((0..g.n).map(|v| (0..g.n).filter(|&w| g.adj[v * g.words + w / 64] >> (w % 64) & 1 == 1).map(|w| w as u32).collect()).collect())
+    }
+}
+
+/// Tabu search state for a fixed k.
+struct Tabu<'a> {
+    adj: &'a [Vec<u32>],
+    k: usize,
+    col: Vec<usize>,
+    gamma: Vec<u32>,     // n*k: neighbours of v with colour c
+    tabu: Vec<u64>,      // n*k: iteration until which (v,c) is tabu
+    conf: Vec<u32>,      // conflicting vertices
+    pos: Vec<usize>,     // position in conf or usize::MAX
+    f: usize,            // # conflicting edges
+}
+
+impl<'a> Tabu<'a> {
+    fn new(adj: &'a [Vec<u32>], k: usize, col: Vec<usize>) -> Self {
+        let n = adj.len();
+        let mut t = Tabu { adj, k, col, gamma: vec![0; n * k], tabu: vec![0; n * k], conf: vec![], pos: vec![usize::MAX; n], f: 0 };
+        for v in 0..n {
+            for &w in &adj[v] { t.gamma[v * k + t.col[w as usize]] += 1; }
+        }
+        for v in 0..n {
+            let g = t.gamma[v * k + t.col[v]] as usize;
+            t.f += g;
+            if g > 0 { t.add(v); }
+        }
+        t.f /= 2;
+        t
+    }
+    fn add(&mut self, v: usize) { if self.pos[v] == usize::MAX { self.pos[v] = self.conf.len(); self.conf.push(v as u32); } }
+    fn del(&mut self, v: usize) {
+        let p = self.pos[v];
+        if p != usize::MAX { let last = *self.conf.last().unwrap(); self.conf[p] = last; self.pos[last as usize] = p; self.conf.pop(); self.pos[v] = usize::MAX; }
+    }
+    fn refresh(&mut self, v: usize) { if self.gamma[v * self.k + self.col[v]] > 0 { self.add(v) } else { self.del(v) } }
+    fn mv(&mut self, v: usize, c: usize) {
+        let (k, old) = (self.k, self.col[v]);
+        self.f = (self.f as i64 + self.gamma[v * k + c] as i64 - self.gamma[v * k + old] as i64) as usize;
+        self.col[v] = c;
+        for i in 0..self.adj[v].len() {
+            let w = self.adj[v][i] as usize;
+            self.gamma[w * k + old] -= 1;
+            self.gamma[w * k + c] += 1;
+            self.refresh(w);
+        }
+        self.refresh(v);
+    }
+    /// Runs at most `max_iter` iterations (or until time is up); returns true if legal.
+    fn run<R: Rng>(&mut self, max_iter: u64, deadline: Instant, rng: &mut R) -> bool {
+        let k = self.k;
+        let mut best_f = self.f;
+        for it in 1..=max_iter {
+            if self.f == 0 { return true; }
+            if it & 255 == 0 && Instant::now() > deadline { return false; }
+            let (mut bv, mut bc, mut bd, mut ties) = (usize::MAX, 0, i64::MAX, 0u32);
+            for &v in &self.conf {
+                let v = v as usize;
+                let cur = self.gamma[v * k + self.col[v]] as i64;
+                for c in 0..k {
+                    if c == self.col[v] { continue; }
+                    let d = self.gamma[v * k + c] as i64 - cur;
+                    let ok = self.tabu[v * k + c] <= it || (self.f as i64 + d) < best_f as i64;
+                    if !ok { continue; }
+                    if d < bd { bv = v; bc = c; bd = d; ties = 1; }
+                    else if d == bd { ties += 1; if rng.gen_range(0..ties) == 0 { bv = v; bc = c; } }
+                }
+            }
+            if bv == usize::MAX { // everything tabu: random move on a conflicting vertex
+                bv = self.conf[rng.gen_range(0..self.conf.len())] as usize;
+                bc = (self.col[bv] + 1 + rng.gen_range(0..k - 1)) % k;
+            }
+            let old = self.col[bv];
+            self.mv(bv, bc);
+            self.tabu[bv * k + old] = it + rng.gen_range(0..10) + (0.6 * self.conf.len() as f64) as u64;
+            best_f = best_f.min(self.f);
+        }
+        self.f == 0
+    }
+}
+
+/// Independent check of every colouring we report (O(m), once per k).
+fn assert_legal(adj: &[Vec<u32>], col: &[usize], k: usize) {
+    for v in 0..adj.len() {
+        assert!(col[v] < k, "colour out of range");
+        for &w in &adj[v] { assert!(col[v] != col[w as usize], "improper colouring reported"); }
+    }
+}
+
+/// Take a legal (k+1)-colouring and squeeze the colour `k` into random colours < k.
+fn drop_colour<R: Rng>(col: &mut [usize], k: usize, rng: &mut R) {
+    for c in col.iter_mut() { if *c >= k { *c = rng.gen_range(0..k); } }
+}
+
+pub fn tabucol<R: Rng>(adj: &Lists, start: Vec<usize>, k0: usize, start_t: Instant, budget: Duration, rng: &mut R) -> u64 {
+    let deadline = start_t + budget;
+    let (mut col, mut k, mut iters) = (start, k0, 0u64);
+    while k >= 1 && crate::keep_going(start_t, budget) {
+        drop_colour(&mut col, k, rng);
+        let mut t = Tabu::new(&adj.0, k, col);
+        let ok = t.run(u64::MAX, deadline, rng);
+        iters += 1;
+        if !ok { break; }
+        assert_legal(&adj.0, &t.col, k);
+        crate::improve(k);
+        col = t.col;
+        k -= 1;
+    }
+    iters
+}
+
+/// Greedy Partition Crossover (Galinier & Hao 1999).
+fn gpx<R: Rng>(a: &[usize], b: &[usize], k: usize, rng: &mut R) -> Vec<usize> {
+    let n = a.len();
+    let mut child = vec![usize::MAX; n];
+    for l in 0..k {
+        let p = if l % 2 == 0 { a } else { b };
+        let mut size = vec![0usize; k];
+        for v in 0..n { if child[v] == usize::MAX { size[p[v]] += 1; } }
+        let c = (0..k).max_by_key(|&c| size[c]).unwrap();
+        for v in 0..n { if child[v] == usize::MAX && p[v] == c { child[v] = l; } }
+    }
+    for x in child.iter_mut() { if *x == usize::MAX { *x = rng.gen_range(0..k); } }
+    child
+}
+
+pub fn hea<R: Rng>(adj: &Lists, start: Vec<usize>, k0: usize, start_t: Instant, budget: Duration, rng: &mut R) -> u64 {
+    const P: usize = 10;
+    let n = adj.0.len();
+    let ls_iters = 10 * n as u64; // local-search length per offspring
+    let deadline = start_t + budget;
+    let (mut k, mut gens, mut seed) = (k0, 0u64, start);
+    'outer: while k >= 1 && crate::keep_going(start_t, budget) {
+        // population: perturbed copies of the seed (the best legal colouring so far) + short tabu search
+        let mut pop: Vec<(Vec<usize>, usize)> = vec![];
+        for i in 0..P {
+            let mut c = seed.clone();
+            drop_colour(&mut c, k, rng);
+            if i > 0 { for x in c.iter_mut() { if rng.gen_bool(0.2) { *x = rng.gen_range(0..k); } } }
+            let mut t = Tabu::new(&adj.0, k, c);
+            let ok = t.run(ls_iters, deadline, rng);
+            if ok { assert_legal(&adj.0, &t.col, k); crate::improve(k); seed = t.col; k -= 1; continue 'outer; }
+            pop.push((t.col, t.f));
+        }
+        while crate::keep_going(start_t, budget) {
+            let i = rng.gen_range(0..P);
+            let j = (i + 1 + rng.gen_range(0..P - 1)) % P;
+            let child = gpx(&pop[i].0, &pop[j].0, k, rng);
+            let mut t = Tabu::new(&adj.0, k, child);
+            let ok = t.run(ls_iters, deadline, rng);
+            gens += 1;
+            if ok { assert_legal(&adj.0, &t.col, k); crate::improve(k); seed = t.col; k -= 1; continue 'outer; }
+            let worst = if pop[i].1 >= pop[j].1 { i } else { j };
+            pop[worst] = (t.col, t.f);
+        }
+    }
+    gens
+}
