@@ -72,7 +72,7 @@ open(f"{OUT}/summary.md", "w").write("\n".join(lines)); print("\n".join(lines))
 # Figure 1: gap to best known
 fig, ax = plt.subplots(figsize=(9, 4.5))
 order = t.index.tolist()
-ax.boxplot([gap.loc[nontrivial, k].values for k in order], labels=order, showmeans=True)
+ax.boxplot([gap.loc[nontrivial, k].values for k in order], tick_labels=order, showmeans=True)
 ax.set_ylabel("colours above best known"); ax.tick_params(axis="x", rotation=60); ax.set_yscale("symlog")
 plt.tight_layout(); plt.savefig(f"{OUT}/gap_boxplot.png", dpi=150)
 # Figure 2: paired difference vs the restart control
