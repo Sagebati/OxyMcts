@@ -76,6 +76,20 @@ impl Playout<ZykovState> for DsaturPlayout {
     }
 }
 
+thread_local! { static TABU_ITERS: Cell<u64> = Cell::new(2000); }
+/// Hybrid: DSATUR + short TabuCol on the Zykov-reduced graph as the playout.
+pub struct TabuPlayout;
+impl Playout<ZykovState> for TabuPlayout {
+    type Args = ();
+    fn playout(mut s: ZykovState, _: ()) -> ZykovState {
+        if !s.is_final() {
+            let it = TABU_ITERS.with(|t| t.get());
+            s.forced_ub = Some(sota::tabu_bound(&s, it, &mut thread_rng()));
+        }
+        s
+    }
+}
+
 type TP = DefaultLazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>;
 type Mcts<'a, PP> = LazyMcts<'a, ZykovState, TP, PP, DefaultBackProp, ZykovEvaluator, (), f64>;
 
@@ -101,12 +115,13 @@ pub enum Method {
     RandGreedy,
     WalkDsatur,
     Exact,
+    WalkTabu,
     TabuCol,
     Hea,
     Mcts(Branching, PlayoutKind, f64),
 }
 #[derive(Clone, Copy, Debug)]
-pub enum PlayoutKind { Random, Greedy, Dsatur }
+pub enum PlayoutKind { Random, Greedy, Dsatur, Tabu }
 
 impl Method {
     fn name(&self) -> String {
@@ -117,6 +132,7 @@ impl Method {
             Method::WalkDsatur => "zykov_walk_dsatur".into(),
             Method::Exact => "exact_dsatur_bb".into(),
             Method::TabuCol => "tabucol".into(),
+            Method::WalkTabu => "zykov_walk_tabu".into(),
             Method::Hea => "hea".into(),
             Method::Mcts(b, p, c) => format!("mcts_{:?}_{:?}_c{}", b, p, c).to_lowercase(),
         }
@@ -132,6 +148,20 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
     let root_of = |b| ZykovState::new(g, b);
     match m {
         Method::Dsatur => { improve(dsatur(&root_of(Branching::Degree), &mut rng, false).0); (BEST.with(|b| b.get()), 1) }
+        Method::WalkTabu => {
+            let root = root_of(Branching::Degree);
+            improve(root.ub0);
+            let depth_max = root.n0.saturating_sub(root.lb).max(1);
+            let it = TABU_ITERS.with(|t| t.get());
+            let mut n = 0;
+            while keep_going(start, budget) {
+                let mut s = root.clone();
+                random_walk(&mut s, rng.gen_range(0..=depth_max), &mut rng);
+                improve(if s.is_final() { s.n_alive } else { sota::tabu_bound(&s, it, &mut rng) });
+                n += 1;
+            }
+            (BEST.with(|b| b.get()), n)
+        }
         Method::TabuCol | Method::Hea => {
             let root = root_of(Branching::Degree);
             improve(root.ub0); // same DSATUR seed
@@ -174,6 +204,7 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
                 PlayoutKind::Random => run_mcts::<DefaultPlayout>(&root, c, budget),
                 PlayoutKind::Greedy => run_mcts::<GreedyPlayout>(&root, c, budget),
                 PlayoutKind::Dsatur => run_mcts::<DsaturPlayout>(&root, c, budget),
+                PlayoutKind::Tabu => run_mcts::<TabuPlayout>(&root, c, budget),
             }
         }
     }
@@ -200,6 +231,7 @@ fn main() {
             .filter_map(|l| { let mut c = l.split(','); Some((c.next()?.to_string(), c.next()?.trim().parse().ok()?)) }).collect(),
     };
     let trace_out = arg(&args, "--trace", "");
+    let tabu_iters: u64 = arg(&args, "--tabu-iters", "2000").parse().unwrap();
     // big stacks: the exact branch and bound recurses once per vertex
     rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(256 << 20).build_global().unwrap();
 
@@ -214,6 +246,9 @@ fn main() {
     methods.push(Method::Mcts(Branching::Full, PlayoutKind::Dsatur, c0));
     methods.push(Method::Exact);
     methods.push(Method::TabuCol);
+    methods.push(Method::WalkTabu);
+    methods.push(Method::Mcts(Branching::Degree, PlayoutKind::Tabu, c0));
+    methods.push(Method::Mcts(Branching::Full, PlayoutKind::Tabu, c0));
     methods.push(Method::Hea);
     if !method_filter.is_empty() {
         methods.retain(|m| method_filter.split(',').any(|f| f == m.name()));
@@ -253,6 +288,7 @@ fn main() {
         let (name, g) = &insts[i];
         if done.contains(&format!("{},{},{}", name, m.name(), r)) { return; }
         TARGET.with(|t| t.set(*targets.get(name).unwrap_or(&0)));
+        TABU_ITERS.with(|t| t.set(tabu_iters));
         let (ub, it) = run(m, g, budget);
         let total = START.with(|s| s.get().unwrap().elapsed().as_secs_f64());
         if let Some(tf) = &tfile {

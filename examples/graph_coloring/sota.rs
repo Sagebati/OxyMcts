@@ -169,3 +169,28 @@ pub fn hea<R: Rng>(adj: &Lists, start: Vec<usize>, k0: usize, start_t: Instant, 
     }
     gens
 }
+
+/// Upper bound for a Zykov-reduced graph: DSATUR colouring, then TabuCol with decreasing k and at
+/// most `iters` tabu iterations per k. Any legal colouring of the reduced graph lifts to G.
+pub fn tabu_bound<R: Rng>(s: &crate::zykov::ZykovState, iters: u64, rng: &mut R) -> usize {
+    let alive = s.alive_vertices();
+    let mut idx = vec![u32::MAX; s.n0];
+    for (i, &v) in alive.iter().enumerate() { idx[v] = i as u32; }
+    let adj: Vec<Vec<u32>> = alive.iter().map(|&v| {
+        (0..s.n0).filter(|&w| s.adjacent(v, w)).map(|w| idx[w]).collect()
+    }).collect();
+    let (k0, col0) = crate::heuristics::dsatur(s, rng, true);
+    let mut col: Vec<usize> = alive.iter().map(|&v| col0[v]).collect();
+    let (mut best, mut k) = (k0, k0.saturating_sub(1));
+    let far = Instant::now() + Duration::from_secs(3600);
+    while k >= 1 && k + 1 > s.lb {
+        drop_colour(&mut col, k, rng);
+        let mut t = Tabu::new(&adj, k, col);
+        if !t.run(iters, far, rng) { break; }
+        assert_legal(&adj, &t.col, k);
+        best = k;
+        col = t.col;
+        k -= 1;
+    }
+    best
+}
