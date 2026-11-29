@@ -699,3 +699,13 @@ le450_15c,450,16680,zykov_walk_dsatur,0,23,9770
 queen12_12,144,2596,mcts_dutton_dsatur_c0.5,2,15,97899
 le450_5d,450,9757,zykov_walk_dsatur,2,6,11001
 queen12_12,144,2596,mcts_full_dsatur_c0.5,0,15,16188
+DSJC250.5,250,15668,mcts_dutton_dsatur_c0.5,1,34,30624
+queen12_12,144,2596,mcts_full_dsatur_c0.5,1,15,16188
+le450_15c,450,16680,zykov_walk_dsatur,1,23,12058
+queen12_12,144,2596,mcts_full_dsatur_c0.5,2,15,16188
+le450_5d,450,9757,mcts_degree_dsatur_c0.5,0,6,43980
+DSJC250.5,250,15668,mcts_dutton_dsatur_c0.5,2,34,30597
+le450_15c,450,16680,zykov_walk_dsatur,2,23,12345
+queen12_12,144,2596,exact_dsatur_bb,0,14,0
+queen13_13,169,3328,dsatur,0,17,1
+DSJC250.5,250,15668,mcts_full_dsatur_c0.5,0,35,8075
