@@ -1,1 +1,15 @@
 instance,method,run,kind,t,ub
+le450_25d,mcts_topk_dsaturcached_c0.5,1,imp,0.001339,28
+le450_25d,mcts_topk_dsaturcached_c0.5,1,imp,0.048512,27
+le450_25d,mcts_topk_dsaturcached_c0.5,1,end,60.007981,27
+DSJR500.1c,mcts_topk_dsatur_c0.5,0,imp,0.007628,89
+DSJR500.1c,mcts_topk_dsatur_c0.5,0,imp,0.010607,87
+DSJR500.1c,mcts_topk_dsatur_c0.5,0,end,60.017735,87
+queen13_13,mcts_topk_elitetabucached_c0.5,0,imp,0.000295,17
+queen13_13,mcts_topk_elitetabucached_c0.5,0,imp,0.041304,15
+queen13_13,mcts_topk_elitetabucached_c0.5,0,imp,0.930204,14
+queen13_13,mcts_topk_elitetabucached_c0.5,0,end,60.018170,14
+queen15_15,mcts_topk_dsaturcached_c0.5,0,imp,0.000334,20
+queen15_15,mcts_topk_dsaturcached_c0.5,0,imp,0.006193,19
+queen15_15,mcts_topk_dsaturcached_c0.5,0,imp,1.573124,18
+queen15_15,mcts_topk_dsaturcached_c0.5,0,end,60.021772,18

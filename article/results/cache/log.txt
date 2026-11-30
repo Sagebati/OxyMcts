@@ -1,1 +1,5 @@
 13 instances, 3 methods, 3 runs, 60s budget
+le450_25d mcts_topk_dsaturcached_c0.5 run1: ub=27 iters=25135 cache_hits=16342/25135 (65.0%)
+DSJR500.1c mcts_topk_dsatur_c0.5 run0: ub=87 iters=66013
+queen13_13 mcts_topk_elitetabucached_c0.5 run0: ub=14 iters=1114 cache_hits=248/1114 (22.3%)
+queen15_15 mcts_topk_dsaturcached_c0.5 run0: ub=18 iters=119400 cache_hits=91712/119400 (76.8%)

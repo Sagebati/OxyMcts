@@ -1,1 +1,5 @@
 instance,n,m,method,run,ub,iters
+le450_25d,450,17425,mcts_topk_dsaturcached_c0.5,1,27,25135
+DSJR500.1c,500,121275,mcts_topk_dsatur_c0.5,0,87,66013
+queen13_13,169,3328,mcts_topk_elitetabucached_c0.5,0,14,1114
+queen15_15,225,5180,mcts_topk_dsaturcached_c0.5,0,18,119400
