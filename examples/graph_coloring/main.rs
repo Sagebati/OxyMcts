@@ -104,10 +104,17 @@ impl Playout<ZykovState> for EliteTabuPlayout {
 }
 
 type TP = DefaultLazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>;
-type Mcts<'a, PP> = LazyMcts<'a, ZykovState, TP, PP, DefaultBackProp, ZykovEvaluator, (), f64>;
+/// Progressive widening (K = 1, alpha = 0.5) over best-first ranked moves.
+type PW = ProgressiveWideningTreePolicy<ZykovState, ZykovEvaluator, (), f64, DefaultWidening>;
+type Mcts<'a, T, PP> = LazyMcts<'a, ZykovState, T, PP, DefaultBackProp, ZykovEvaluator, (), f64>;
 
 fn run_mcts<PP: Playout<ZykovState, Args = ()>>(root: &ZykovState, c: f64, budget: Duration) -> (usize, u64) {
-    let mut mcts = Mcts::<PP>::new(root);
+    if root.branching == Branching::TopK { run_mcts_with::<PW, PP>(root, c, budget) } else { run_mcts_with::<TP, PP>(root, c, budget) }
+}
+
+fn run_mcts_with<T: LazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>, PP: Playout<ZykovState, Args = ()>>(
+    root: &ZykovState, c: f64, budget: Duration) -> (usize, u64) {
+    let mut mcts = Mcts::<T, PP>::new(root);
     let (start, mut it) = (START.with(|s| s.get().unwrap()), 0u64);
     // Each node stores its unexpanded moves; with full branching that is ~n^2 moves per node, so the
     // tree is capped at MEM_CAP bytes (one node per iteration at most). Binary trees never hit it.
@@ -269,6 +276,9 @@ fn main() {
     // ablations: warm start only (degree branching) / consensus only (cold tabu playouts)
     methods.push(Method::Mcts(Branching::Degree, PlayoutKind::EliteTabu, c0));
     methods.push(Method::Mcts(Branching::Consensus, PlayoutKind::Tabu, c0));
+    // heuristic top-K candidate list + progressive widening
+    methods.push(Method::Mcts(Branching::TopK, PlayoutKind::Dsatur, c0));
+    methods.push(Method::Mcts(Branching::TopK, PlayoutKind::EliteTabu, c0));
     methods.push(Method::Hea);
     if !method_filter.is_empty() {
         methods.retain(|m| method_filter.split(',').any(|f| f == m.name()));

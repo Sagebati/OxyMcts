@@ -6,6 +6,7 @@ pub use crate::mcts_node::*;
 pub use crate::ops::*;
 pub use crate::traits::*;
 pub use crate::tree_search::LazyMcts;
+pub use crate::widening::{DefaultWidening, ProgressiveWideningTreePolicy, WideningSchedule};
 pub use ego_tree::*;
 
 mod agents;
@@ -15,6 +16,7 @@ mod mcts_node;
 mod ops;
 mod traits;
 mod tree_search;
+mod widening;
 
 /// This mcts uses UCT, naive simulation applying random moves until a final state, and scoring 1
 /// if the player won.

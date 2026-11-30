@@ -62,6 +62,8 @@ pub enum Branching {
     Dutton,
     /// tabu-guided: pair the elite tabu colourings agree on; prune the move they all contradict
     Consensus,
+    /// heuristic candidate list: the TOPK best pairs, moves ranked best-first (for progressive widening)
+    TopK,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -211,6 +213,47 @@ impl ZykovState {
     }
 }
 
+pub const TOPK: usize = 16;
+
+impl ZykovState {
+    /// Best-first candidate moves. Score of a non-adjacent pair: agreement of the elite tabu
+    /// colourings (same colour) if any, then common neighbours (Dutton), then degree sum.
+    /// Contraction comes first when the pair is likely to share a colour; a pair on which >= 90%
+    /// of >= 3 elite colourings agree only keeps its Contraction (the Addition is pruned).
+    pub fn topk_moves(&self, k: usize) -> Vec<ZMove> {
+        let alive = self.alive_vertices();
+        let deg: Vec<usize> = (0..self.n0).map(|v| self.degree(v)).collect();
+        crate::sota::ELITE.with(|e| {
+            let e = e.borrow();
+            let mut cands: Vec<((usize, usize, usize), usize, usize)> = vec![];
+            for (i, &u) in alive.iter().enumerate() {
+                for &v in &alive[i + 1..] {
+                    if self.adjacent(u, v) { continue; }
+                    let agree = e.iter().filter(|(_, c)| c[u] == c[v]).count();
+                    let common: u32 = self.row(u).iter().zip(self.row(v)).map(|(a, b)| (a & b).count_ones()).sum();
+                    cands.push(((agree, common as usize, deg[u] + deg[v]), u, v));
+                }
+            }
+            let k = k.min(cands.len());
+            if k == 0 { return vec![]; }
+            cands.select_nth_unstable_by(k - 1, |a, b| b.0.cmp(&a.0));
+            cands.truncate(k);
+            cands.sort_by(|a, b| b.0.cmp(&a.0));
+            let mut out = vec![];
+            for ((agree, _, _), u, v) in cands {
+                let (u16_, v16) = (u as u16, v as u16);
+                let c = ZMove { u: u16_, v: v16, contract: true };
+                let a = ZMove { u: u16_, v: v16, contract: false };
+                let frac = if e.is_empty() { 1.0 } else { agree as f64 / e.len() as f64 };
+                if e.len() >= 3 && frac >= 0.9 { out.push(c); }
+                else if frac >= 0.5 { out.push(c); out.push(a); }
+                else { out.push(a); out.push(c); }
+            }
+            out
+        })
+    }
+}
+
 impl GameTrait for ZykovState {
     type Player = ();
     type Move = ZMove;
@@ -237,6 +280,7 @@ impl GameTrait for ZykovState {
                     m
                 }
             },
+            Branching::TopK => self.topk_moves(TOPK),
             Branching::Full => {
                 let mut out = vec![];
                 for u in bits(&self.alive) {
