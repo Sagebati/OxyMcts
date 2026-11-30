@@ -156,3 +156,4 @@ le450_25d mcts_degree_dsatur_c0.5_rquadrew run0: ub=27 iters=89465
 le450_25c mcts_topk_elitetabu_c0.5_rquadrew run2: ub=26 iters=727
 le450_25d mcts_degree_dsatur_c0.5_rquadrew run1: ub=27 iters=89987
 le450_25d mcts_degree_dsatur_c0.5_rquadrew run2: ub=27 iters=89288
+13 instances, 1 methods, 3 runs, 60s budget
