@@ -436,9 +436,10 @@ fn main() {
         if g.n <= max_n { insts.push((name, g)); }
     }
     if args.iter().any(|a| a == "--profile") {
-        println!("Times in microseconds (states sampled along random Zykov walks; tabu = tabu_bound with 20000 iterations)\n");
-        println!("| instance | n | clone root | contraction | addition | clique check | moves (degree) | top-16 (full scan) | top-16 (fast) | DSATUR | tabu |");
-        println!("|---|---|---|---|---|---|---|---|---|---|---|");
+        println!("Moves: ns per move, mean over a whole sequence of degree-rule moves replayed from the root (sequence length in brackets).");
+        println!("Others: states sampled along random Zykov walks; tabu = tabu_bound with 20000 iterations.\n");
+        println!("| instance | n | clone root (ns) | contraction (ns) | addition (ns) | degree move choice (ns) | top-16 full scan (us) | top-16 fast (us) | DSATUR (us) | tabu (us) |");
+        println!("|---|---|---|---|---|---|---|---|---|---|");
         for (name, g) in &insts { profile::micro(name, g); }
         println!("\nMCTS iteration breakdown ({budget:?} per method; % of wall time, mean per call)\n");
         println!("| instance | method | iterations | ub | iter/s | do_move (replay) | legals_moves | playout | other |");
@@ -558,15 +559,18 @@ mod tests {
         s2.do_move(&b); s2.do_move(&a);
         assert_eq!(s1.canon_hash(), s2.canon_hash());
         assert_ne!(s1.canon_hash(), root.canon_hash());
-        // incremental hash = hash recomputed from scratch, along random walks
+        // incremental hash, degrees, edge count and clique flag = recomputed from scratch, along
+        // random walks (Full: u < v; Degree: the survivor swap u > v is exercised too)
         let mut rng = thread_rng();
-        for _ in 0..20 {
+        for i in 0..40 {
             let mut s = root.clone();
+            s.branching = if i % 2 == 0 { Branching::Full } else { Branching::Degree };
             for _ in 0..30 {
                 let mv = s.legals_moves();
                 if mv.is_empty() { break; }
                 s.do_move(&mv[rng.gen_range(0..mv.len())]);
-                assert_eq!(s.canon_hash(), s.zobrist_from_scratch());
+                s.check_invariants();
+                assert_eq!(s.degree_pair_pub(), s.degree_pair_ref());
             }
         }
         let mut s3 = root.clone(); s3.do_move(&a);

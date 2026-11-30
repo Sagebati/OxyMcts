@@ -88,21 +88,48 @@ pub struct ZykovState {
     /// reward normalisation: DSATUR bound and clique lower bound at the root
     pub ub0: usize,
     pub lb: usize,
-    /// `lab[u]` = smallest original vertex merged into alive vertex `u` (order-independent name)
-    pub lab: Vec<u16>,
-    /// Zobrist hash of the reduced graph over the `lab` names, updated at each move
-    pub zh: u128,
+    /// degree of each alive vertex in the reduced graph, maintained by `do_move`
+    pub deg: Vec<u16>,
+    /// number of edges among alive vertices (clique test in O(1))
+    pub m: usize,
+    /// two independent polynomial hashes of the reduced graph (see `canon_hash`)
+    pub h: (u64, u64),
+    keys: &'static Keys,
 }
 
-/// 128-bit Zobrist key of an edge {a, b} (or of a vertex: b = u16::MAX), from splitmix64.
-#[inline]
-fn zkey(a: u16, b: u16) -> u128 {
-    let (a, b) = if a <= b { (a, b) } else { (b, a) };
-    let mix = |mut x: u64| { x = x.wrapping_add(0x9e37_79b9_7f4a_7c15); x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                             x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); x ^ (x >> 31) };
-    let k = ((a as u64) << 16) | b as u64;
-    ((mix(k) as u128) << 64) | mix(k ^ 0xdead_beef_0000_0000) as u128
+/// Hash keys: random values modulo the Mersenne prime 2^61 - 1, one per vertex index, for two
+/// independent hashes (edge factors r, vertex keys v).
+pub struct Keys { r1: Vec<u64>, r2: Vec<u64>, v1: Vec<u64>, v2: Vec<u64> }
+const P61: u64 = (1 << 61) - 1;
+fn keys() -> &'static Keys {
+    static K: std::sync::OnceLock<Keys> = std::sync::OnceLock::new();
+    K.get_or_init(|| {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || { // splitmix64
+            x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = x;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) % P61
+        };
+        let n = 1 << 16;
+        Keys { r1: (0..n).map(|_| next()).collect(), r2: (0..n).map(|_| next()).collect(),
+               v1: (0..n).map(|_| next()).collect(), v2: (0..n).map(|_| next()).collect() }
+    })
 }
+#[inline]
+fn red61(x: u128) -> u64 {
+    let x = (x & P61 as u128) + (x >> 61);
+    let x = (x & P61 as u128) + (x >> 61);
+    let x = x as u64;
+    if x >= P61 { x - P61 } else { x }
+}
+#[inline]
+fn mul61(a: u64, b: u64) -> u64 { red61(a as u128 * b as u128) }
+#[inline]
+fn add61(a: u64, b: u64) -> u64 { let s = a + b; if s >= P61 { s - P61 } else { s } }
+#[inline]
+fn sub61(a: u64, b: u64) -> u64 { if a >= b { a - b } else { a + P61 - b } }
 
 #[inline]
 fn bits(row: &[u64]) -> impl Iterator<Item = usize> + '_ {
@@ -138,11 +165,15 @@ impl ZykovState {
             branching,
             ub0: g.n,
             lb: 1,
-            lab: (0..g.n as u16).collect(),
-            zh: 0,
+            deg: vec![0; g.n],
+            m: 0,
+            h: (0, 0),
+            keys: keys(),
         };
-        s.zh = s.zobrist_from_scratch();
-        s.clique = s.compute_clique();
+        for v in 0..g.n { s.deg[v] = s.row(v).iter().map(|w| w.count_ones()).sum::<u32>() as u16; }
+        s.m = s.deg.iter().map(|&d| d as usize).sum::<usize>() / 2;
+        s.h = s.hash_from_scratch();
+        s.clique = s.is_clique();
         s.lb = s.greedy_clique();
         s.ub0 = crate::heuristics::dsatur(&s, &mut rand::thread_rng(), false).0;
         s
@@ -154,7 +185,7 @@ impl ZykovState {
     }
     #[inline]
     pub fn degree(&self, v: usize) -> usize {
-        self.row(v).iter().map(|w| w.count_ones() as usize).sum()
+        self.deg[v] as usize
     }
     #[inline]
     pub fn adjacent(&self, u: usize, v: usize) -> bool {
@@ -168,30 +199,45 @@ impl ZykovState {
         while self.rep[v] as usize != v { v = self.rep[v] as usize; }
         v
     }
-    /// Hash of the reduced graph, independent of the order in which the moves were played: vertices
-    /// are named by the smallest original vertex they absorbed, and the hash is the XOR of a random
-    /// key per vertex and per edge (Zobrist). Two move sequences reaching the same graph (contract ab
-    /// then cd, or cd then ab) get the same hash. Maintained incrementally by `do_move`.
-    pub fn canon_hash(&self) -> u128 { self.zh }
-    pub fn zobrist_from_scratch(&self) -> u128 {
-        let mut h = 0u128;
+    /// Hash of the reduced graph, independent of the order in which the moves were played.
+    /// A contraction keeps the smaller vertex index, so an alive vertex is always the smallest
+    /// original vertex of its class: that index is an order-independent name. Each hash is
+    ///     H = sum over alive u of V[u] + sum over edges {a, b} of R[a] * R[b]   (mod 2^61 - 1)
+    /// with random V, R: two different graphs collide with probability <= 2 / 2^61 per hash
+    /// (Schwartz-Zippel), and `do_move` updates H with one addition per neighbour.
+    pub fn canon_hash(&self) -> u128 { ((self.h.0 as u128) << 64) | self.h.1 as u128 }
+    pub fn hash_from_scratch(&self) -> (u64, u64) {
+        let k = self.keys;
+        let (mut h1, mut h2) = (0u64, 0u64);
         for u in self.alive_vertices() {
-            h ^= zkey(self.lab[u], u16::MAX);
-            for w in bits(self.row(u)).filter(|&w| w > u) { h ^= zkey(self.lab[u], self.lab[w]); }
+            h1 = add61(h1, k.v1[u]);
+            h2 = add61(h2, k.v2[u]);
+            for w in bits(self.row(u)).filter(|&w| w > u) {
+                h1 = add61(h1, mul61(k.r1[u], k.r1[w]));
+                h2 = add61(h2, mul61(k.r2[u], k.r2[w]));
+            }
         }
-        h
-    }
-    fn zobrist_star(&self, u: usize) -> u128 {
-        let mut h = zkey(self.lab[u], u16::MAX);
-        for w in bits(self.row(u)) { h ^= zkey(self.lab[u], self.lab[w]); }
-        h
+        (h1, h2)
     }
     pub fn ub(&self) -> usize {
         self.forced_ub.unwrap_or(self.n_alive)
     }
 
-    pub fn compute_clique(&self) -> bool {
-        bits(&self.alive).all(|v| self.degree(v) + 1 == self.n_alive)
+    #[inline]
+    fn is_clique(&self) -> bool { 2 * self.m == self.n_alive * (self.n_alive - 1) }
+    /// Reference check (tests): degrees, edge count and clique flag recomputed from the bitsets.
+    pub fn check_invariants(&self) {
+        let mut m2 = 0;
+        for v in self.alive_vertices() {
+            let d = self.row(v).iter().map(|w| w.count_ones() as usize).sum::<usize>();
+            assert_eq!(d, self.deg[v] as usize, "degree of {}", v);
+            assert!(bits(self.row(v)).all(|w| self.alive[w / 64] >> (w % 64) & 1 == 1), "edge to a dead vertex");
+            assert!(self.find(v) == v && (0..self.n0).filter(|&x| self.find(x) == v).min() == Some(v), "survivor is not the class minimum");
+            m2 += d;
+        }
+        assert_eq!(m2 / 2, self.m);
+        assert_eq!(self.clique, bits(&self.alive).all(|v| self.row(v).iter().map(|w| w.count_ones() as usize).sum::<usize>() + 1 == self.n_alive));
+        assert_eq!(self.h, self.hash_from_scratch());
     }
 
     /// Cheap greedy clique (lower bound on chi), highest-degree-first.
@@ -216,20 +262,47 @@ impl ZykovState {
         bits(&self.alive).filter(move |&v| v != u && row[v / 64] >> (v % 64) & 1 == 0)
     }
 
-    fn degree_pair(&self) -> Option<(usize, usize)> {
+    /// Report's rule: the alive vertex of highest degree that is not universal, paired with its
+    /// non-neighbour of highest degree (ties: smallest index). Plain word loops over the bitsets.
+    /// Reference version of `degree_pair` (tests).
+    pub fn degree_pair_ref(&self) -> Option<(usize, usize)> {
         let (mut bu, mut bd) = (usize::MAX, 0);
         for u in bits(&self.alive) {
             let d = self.degree(u);
-            if d + 1 < self.n_alive && (bu == usize::MAX || d > bd) {
-                bu = u;
-                bd = d;
-            }
+            if d + 1 < self.n_alive && (bu == usize::MAX || d > bd) { bu = u; bd = d; }
         }
-        if bu == usize::MAX {
-            return None;
-        }
+        if bu == usize::MAX { return None; }
         let v = self.non_neighbours(bu).max_by_key(|&v| (self.degree(v), std::cmp::Reverse(v)))?;
         Some((bu, v))
+    }
+    pub fn degree_pair_pub(&self) -> Option<(usize, usize)> { self.degree_pair() }
+
+    fn degree_pair(&self) -> Option<(usize, usize)> {
+        let full = self.n_alive as u16 - 1;
+        let (mut bu, mut bd) = (usize::MAX, 0u16);
+        for (wi, &word) in self.alive.iter().enumerate() {
+            let mut b = word;
+            while b != 0 {
+                let u = wi * 64 + b.trailing_zeros() as usize;
+                b &= b - 1;
+                let d = self.deg[u];
+                if d < full && (bu == usize::MAX || d > bd) { bu = u; bd = d; }
+            }
+        }
+        if bu == usize::MAX { return None; }
+        let row = self.row(bu);
+        let (mut bv, mut vd) = (usize::MAX, 0u16);
+        for (wi, (&a, &r)) in self.alive.iter().zip(row).enumerate() {
+            let mut b = a & !r;
+            if wi == bu / 64 { b &= !(1u64 << (bu % 64)); }
+            while b != 0 {
+                let v = wi * 64 + b.trailing_zeros() as usize;
+                b &= b - 1;
+                let d = self.deg[v];
+                if bv == usize::MAX || d > vd { bv = v; vd = d; }
+            }
+        }
+        (bv != usize::MAX).then(|| (bu, bv))
     }
 
     fn dutton_pair(&self) -> Option<(usize, usize)> {
@@ -412,34 +485,68 @@ impl ZykovState {
         }
     }
 
-    pub fn do_move_inner(&mut self, m: &ZMove) {
-        let (u, v) = (m.u as usize, m.v as usize);
+    pub fn do_move_inner(&mut self, mv: &ZMove) {
+        let (mut u, mut v) = (mv.u as usize, mv.v as usize);
         let w = self.words;
-        if m.contract {
-            // merge v into u (non-adjacent): remove the stars of u and v from the hash, re-add u's
-            self.zh ^= self.zobrist_star(u) ^ self.zobrist_star(v);
-            let nv: Vec<usize> = bits(self.row(v)).collect();
-            for x in nv {
-                self.adj[x * w + v / 64] &= !(1 << (v % 64));
-                self.adj[x * w + u / 64] |= 1 << (u % 64);
-                self.adj[u * w + x / 64] |= 1 << (x % 64);
+        let k = self.keys;
+        if mv.contract {
+            // merge the larger index into the smaller one (survivor = smallest vertex of the class)
+            if u > v { std::mem::swap(&mut u, &mut v); }
+            let (ou, bu, ov, bv) = (u / 64, 1u64 << (u % 64), v / 64, 1u64 << (v % 64));
+            let (mut s1, mut s2, mut n1, mut n2) = (0u128, 0u128, 0u128, 0u128);
+            let mut common = 0usize;
+            for i in 0..w {
+                let rv = self.adj[v * w + i];
+                if rv == 0 { continue; }
+                let ru = self.adj[u * w + i];
+                common += (rv & ru).count_ones() as usize;
+                // three branch-free passes over bit masks of this word:
+                // every neighbour x of v loses v; new neighbours of u gain u; common ones lose a degree
+                let mut b = rv;
+                while b != 0 {
+                    let x = i * 64 + b.trailing_zeros() as usize;
+                    b &= b - 1;
+                    self.adj[x * w + ov] &= !bv;
+                    s1 += k.r1[x] as u128;
+                    s2 += k.r2[x] as u128;
+                }
+                let mut b = rv & !ru;
+                while b != 0 {
+                    let x = i * 64 + b.trailing_zeros() as usize;
+                    b &= b - 1;
+                    self.adj[x * w + ou] |= bu;
+                    n1 += k.r1[x] as u128;
+                    n2 += k.r2[x] as u128;
+                }
+                let mut b = rv & ru;
+                while b != 0 {
+                    let x = i * 64 + b.trailing_zeros() as usize;
+                    b &= b - 1;
+                    self.deg[x] -= 1;
+                }
+                self.adj[u * w + i] = ru | rv;
+                self.adj[v * w + i] = 0;
             }
-            for k in 0..w {
-                self.adj[v * w + k] = 0;
-            }
+            self.deg[u] += self.deg[v] - common as u16;
+            self.deg[v] = 0;
+            self.m -= common;
+            // H -= V[v] + R[v] * sum_{x in N(v)} R[x];  H += R[u] * sum_{x in N(v) \ N(u)} R[x]
+            self.h.0 = add61(sub61(sub61(self.h.0, k.v1[v]), mul61(k.r1[v], red61(s1))), mul61(k.r1[u], red61(n1)));
+            self.h.1 = add61(sub61(sub61(self.h.1, k.v2[v]), mul61(k.r2[v], red61(s2))), mul61(k.r2[u], red61(n2)));
             self.alive[v / 64] &= !(1 << (v % 64));
             self.rep[v] = u as u16;
             self.n_alive -= 1;
-            self.lab[u] = self.lab[u].min(self.lab[v]);
-            self.zh ^= self.zobrist_star(u);
         } else {
             self.adj[u * w + v / 64] |= 1 << (v % 64);
             self.adj[v * w + u / 64] |= 1 << (u % 64);
-            self.zh ^= zkey(self.lab[u], self.lab[v]);
+            self.deg[u] += 1;
+            self.deg[v] += 1;
+            self.m += 1;
+            self.h.0 = add61(self.h.0, mul61(k.r1[u], k.r1[v]));
+            self.h.1 = add61(self.h.1, mul61(k.r2[u], k.r2[v]));
         }
-        self.clique = self.compute_clique();
+        self.clique = self.is_clique();
     }
-
 }
 
 /// Random binary-tree-style walk used by a baseline: apply `k` random Zykov moves.
