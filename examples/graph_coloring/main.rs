@@ -48,7 +48,9 @@ impl Evaluator<ZykovState, f64, ()> for ZykovEvaluator {
     fn evaluate_leaf(s: ZykovState, _t: &()) -> f64 {
         let ub = s.ub();
         improve(ub);
-        reward(ub, s.lb, s.ub0, s.n0)
+        let r = reward(ub, s.lb, s.ub0, s.n0);
+        sims_record(ub);
+        r
     }
 }
 
@@ -62,12 +64,31 @@ impl Evaluator<ZykovState, f64, ()> for ZykovEvaluator {
 ///                a power that grows with the number of vertices n; since
 ///                (1 - g/(n - lb))^(n/k) ~ exp(-g / k), each colour above lb divides the
 ///                reward by about e^(1/k), whatever the size of the graph.
+/// * Exp(T):      exp(-(ub - lb) / T)       each colour above lb multiplies the reward by e^(-1/T)
+/// * ExpBest(T):  exp(-(ub - best) / T)     same, measured from the best bound found so far
+///                                          (sharp where the search is, but moves during the run)
+/// * ExpSd:       exp(-(ub - lb) / T), T = standard deviation of the last 100 playout bounds
+/// * Rank:        fraction of the previous playouts of this run that this one beats (ties = 1/2):
+///                no reference, no scale, no parameter
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RewardShape { Linear, QuadPenalty, QuadReward, NPow(u8) }
-static REWARD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-fn reward_shape() -> RewardShape {
-    match REWARD.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => RewardShape::Linear, 1 => RewardShape::QuadPenalty, 2 => RewardShape::QuadReward, k => RewardShape::NPow(k - 2) }
+pub enum RewardShape { Linear, QuadPenalty, QuadReward, NPow(u8), Exp(f64), ExpBest(f64), ExpSd, Rank }
+static REWARD: std::sync::RwLock<RewardShape> = std::sync::RwLock::new(RewardShape::Linear);
+fn reward_shape() -> RewardShape { *REWARD.read().unwrap() }
+fn set_reward(r: RewardShape) { *REWARD.write().unwrap() = r; }
+// playout bounds seen in the current run (for ExpSd and Rank)
+thread_local! {
+    static SIMS: RefCell<(std::collections::VecDeque<usize>, Vec<u64>, u64)> = RefCell::new(Default::default());
+}
+fn sims_reset() { SIMS.with(|s| *s.borrow_mut() = Default::default()); }
+fn sims_record(ub: usize) {
+    SIMS.with(|s| {
+        let (last, hist, total) = &mut *s.borrow_mut();
+        last.push_back(ub);
+        if last.len() > 100 { last.pop_front(); }
+        if hist.len() <= ub { hist.resize(ub + 1, 0); }
+        hist[ub] += 1;
+        *total += 1;
+    });
 }
 pub fn reward(ub: usize, lb: usize, ub0: usize, n: usize) -> f64 {
     let big_g = (ub0 + 1).saturating_sub(lb).max(1) as f64;
@@ -80,6 +101,28 @@ pub fn reward(ub: usize, lb: usize, ub0: usize, n: usize) -> f64 {
             let base = (n.saturating_sub(ub) as f64 / n.saturating_sub(lb).max(1) as f64).clamp(0.0, 1.0);
             base.powf(n as f64 / k as f64)
         }
+        RewardShape::Exp(t) => (-(ub.saturating_sub(lb) as f64) / t).exp(),
+        RewardShape::ExpBest(t) => {
+            let best = BEST.with(|b| b.get()).min(ub);
+            (-((ub - best) as f64) / t).exp()
+        }
+        RewardShape::ExpSd => {
+            let t = SIMS.with(|s| {
+                let last = &s.borrow().0;
+                if last.len() < 10 { return 1.0; }
+                let m = last.iter().sum::<usize>() as f64 / last.len() as f64;
+                let var = last.iter().map(|&u| (u as f64 - m).powi(2)).sum::<f64>() / last.len() as f64;
+                var.sqrt().max(0.5)
+            });
+            (-(ub.saturating_sub(lb) as f64) / t).exp()
+        }
+        RewardShape::Rank => SIMS.with(|s| {
+            let (_, hist, total) = &*s.borrow();
+            if *total == 0 { return 0.5; }
+            let worse: u64 = hist.iter().skip(ub + 1).sum();
+            let ties = hist.get(ub).copied().unwrap_or(0);
+            (worse as f64 + 0.5 * ties as f64) / *total as f64
+        }),
     }
 }
 
@@ -222,6 +265,10 @@ impl Method {
                 RewardShape::QuadReward => "_rquadrew".into(),
                 RewardShape::NPow(1) => "_rnpow".into(),
                 RewardShape::NPow(k) => format!("_rnpow{}", k),
+                RewardShape::Exp(t) => format!("_rexp{}", t),
+                RewardShape::ExpBest(t) => format!("_rexpbest{}", t),
+                RewardShape::ExpSd => "_rexpsd".into(),
+                RewardShape::Rank => "_rrank".into(),
             }.as_ref(),
         }
     }
@@ -232,6 +279,7 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
     TRACE.with(|t| t.borrow_mut().clear());
     sota::elite_reset();
     cache_reset();
+    sims_reset();
     START.with(|s| s.set(Some(Instant::now())));
     let start = START.with(|s| s.get().unwrap());
     let mut rng = thread_rng();
@@ -326,10 +374,15 @@ fn main() {
     let trace_out = arg(&args, "--trace", "");
     let tabu_iters: u64 = arg(&args, "--tabu-iters", "2000").parse().unwrap();
     // leaf reward shape (MCTS method names get a suffix when it is not linear)
-    REWARD.store(match arg(&args, "--reward", "linear").as_str() {
-        "linear" => 0, "quadpen" => 1, "quadrew" => 2,
-        r if r.starts_with("npow") => 2 + r[4..].parse::<u8>().unwrap_or(1), // npow = n, npow4 = n/4
-        r => panic!("unknown --reward {}", r) }, std::sync::atomic::Ordering::Relaxed);
+    let r = arg(&args, "--reward", "linear");
+    set_reward(match r.as_str() {
+        "linear" => RewardShape::Linear, "quadpen" => RewardShape::QuadPenalty, "quadrew" => RewardShape::QuadReward,
+        "expsd" => RewardShape::ExpSd, "rank" => RewardShape::Rank,
+        r if r.starts_with("npow") => RewardShape::NPow(r[4..].parse().unwrap_or(1)), // npow = n, npow4 = n/4
+        r if r.starts_with("expbest") => RewardShape::ExpBest(r[7..].parse().unwrap()),
+        r if r.starts_with("exp") => RewardShape::Exp(r[3..].parse().unwrap()),
+        r => panic!("unknown --reward {}", r),
+    });
     // big stacks: the exact branch and bound recurses once per vertex
     rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(256 << 20).build_global().unwrap();
 
@@ -514,17 +567,26 @@ mod tests {
         assert!((reward(10, 10, 19, 100) - 1.0).abs() < 1e-12);
         assert!((reward(20, 10, 19, 100) - 0.0).abs() < 1e-12);
         assert!((reward(15, 10, 19, 100) - 0.5).abs() < 1e-12);
-        REWARD.store(1, std::sync::atomic::Ordering::Relaxed);
+        set_reward(RewardShape::QuadPenalty);
         assert!((reward(15, 10, 19, 100) - 0.75).abs() < 1e-12);
-        REWARD.store(2, std::sync::atomic::Ordering::Relaxed);
+        set_reward(RewardShape::QuadReward);
         assert!((reward(15, 10, 19, 100) - 0.25).abs() < 1e-12);
         // npow: one colour above lb on a big graph costs a factor ~e
-        REWARD.store(3, std::sync::atomic::Ordering::Relaxed);
+        set_reward(RewardShape::NPow(1));
         assert!((reward(10, 10, 19, 1000) - 1.0).abs() < 1e-12);
         assert!((reward(11, 10, 19, 1000) - (-1.0f64).exp()).abs() < 0.01);
-        REWARD.store(6, std::sync::atomic::Ordering::Relaxed); // npow4
+        set_reward(RewardShape::NPow(4));
         assert!((reward(11, 10, 19, 1000) - (-0.25f64).exp()).abs() < 0.01);
-        REWARD.store(0, std::sync::atomic::Ordering::Relaxed);
+        set_reward(RewardShape::Exp(2.0));
+        assert!((reward(12, 10, 19, 100) - (-1.0f64).exp()).abs() < 1e-12);
+        // rank: beats the 2 playouts at 13, ties the one at 12, loses to the one at 11
+        set_reward(RewardShape::Rank);
+        sims_reset();
+        assert!((reward(12, 10, 19, 100) - 0.5).abs() < 1e-12);
+        for u in [13, 13, 12, 11] { sims_record(u); }
+        assert!((reward(12, 10, 19, 100) - 2.5 / 4.0).abs() < 1e-12);
+        sims_reset();
+        set_reward(RewardShape::Linear);
     }
 
     #[test]
