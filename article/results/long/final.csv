@@ -1,1 +1,5 @@
 instance,n,m,method,run,ub,iters
+DSJR500.1c,500,121275,tabucol,0,87,3
+queen15_15,225,5180,mcts_degree_tabu_c0.5,0,17,284
+le450_25d,450,17425,mcts_degree_tabu_c0.5,1,26,182
+queen13_13,169,3328,mcts_consensus_elitetabu_c0.5,0,14,152

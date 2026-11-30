@@ -1,1 +1,15 @@
 instance,method,run,kind,t,ub
+DSJR500.1c,tabucol,0,imp,0.000874,89
+DSJR500.1c,tabucol,0,imp,0.007856,88
+DSJR500.1c,tabucol,0,imp,0.009443,87
+DSJR500.1c,tabucol,0,end,120.000163,87
+queen15_15,mcts_degree_tabu_c0.5,0,imp,0.000267,20
+queen15_15,mcts_degree_tabu_c0.5,0,imp,0.453323,17
+queen15_15,mcts_degree_tabu_c0.5,0,end,120.052082,17
+le450_25d,mcts_degree_tabu_c0.5,1,imp,0.001140,28
+le450_25d,mcts_degree_tabu_c0.5,1,imp,0.909775,26
+le450_25d,mcts_degree_tabu_c0.5,1,end,120.217793,26
+queen13_13,mcts_consensus_elitetabu_c0.5,0,imp,0.000158,17
+queen13_13,mcts_consensus_elitetabu_c0.5,0,imp,0.336850,15
+queen13_13,mcts_consensus_elitetabu_c0.5,0,imp,1.072157,14
+queen13_13,mcts_consensus_elitetabu_c0.5,0,end,120.507375,14
