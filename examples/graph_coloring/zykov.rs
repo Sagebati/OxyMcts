@@ -60,6 +60,8 @@ pub enum Branching {
     Degree,
     /// report 3.3.1.2: pair with the most common neighbours (Dutton & Brigham)
     Dutton,
+    /// tabu-guided: pair the elite tabu colourings agree on; prune the move they all contradict
+    Consensus,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -142,6 +144,11 @@ impl ZykovState {
     pub fn alive_vertices(&self) -> Vec<usize> {
         bits(&self.alive).collect()
     }
+    /// Alive vertex that (transitively) absorbed `v`.
+    pub fn find(&self, mut v: usize) -> usize {
+        while self.rep[v] as usize != v { v = self.rep[v] as usize; }
+        v
+    }
     pub fn ub(&self) -> usize {
         self.forced_ub.unwrap_or(self.n_alive)
     }
@@ -221,6 +228,15 @@ impl GameTrait for ZykovState {
         match self.branching {
             Branching::Degree => self.degree_pair().map(two).unwrap_or_default(),
             Branching::Dutton => self.dutton_pair().map(two).unwrap_or_default(),
+            Branching::Consensus => match crate::sota::consensus_pair(self) {
+                None => self.degree_pair().map(two).unwrap_or_default(),
+                Some((u, v, agree)) => {
+                    let mut m = two((u, v));
+                    let n_elite = crate::sota::ELITE.with(|e| e.borrow().len());
+                    if n_elite >= 3 && agree >= 0.9 { m.truncate(1); } // keep only Contraction
+                    m
+                }
+            },
             Branching::Full => {
                 let mut out = vec![];
                 for u in bits(&self.alive) {

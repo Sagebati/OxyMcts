@@ -194,3 +194,79 @@ pub fn tabu_bound<R: Rng>(s: &crate::zykov::ZykovState, iters: u64, rng: &mut R)
     }
     best
 }
+
+// ---------------------------------------------------------------------------------------------
+// Tabu-guided Zykov search: an elite pool of colourings (of the ORIGINAL graph) fed by the tabu
+// playouts is used (1) to warm-start the next playouts and (2) by the branching rule to pick the
+// pair the good solutions agree on, pruning the Zykov move they all contradict.
+// ---------------------------------------------------------------------------------------------
+use std::cell::RefCell;
+thread_local! { pub static ELITE: RefCell<Vec<(usize, Vec<u16>)>> = RefCell::new(vec![]); }
+pub const ELITE_SIZE: usize = 10;
+
+pub fn elite_reset() { ELITE.with(|e| e.borrow_mut().clear()); }
+fn elite_push(k: usize, col: Vec<u16>) {
+    ELITE.with(|e| {
+        let mut e = e.borrow_mut();
+        if e.iter().any(|(_, c)| *c == col) { return; }
+        if e.len() == ELITE_SIZE && k >= e.last().unwrap().0 { return; }
+        let pos = e.iter().position(|(kk, _)| *kk > k).unwrap_or(e.len());
+        e.insert(pos, (k, col));
+        e.truncate(ELITE_SIZE);
+    });
+}
+
+/// Like `tabu_bound`, but warm-starts from the best elite colouring (projected on the reduced
+/// graph: an alive vertex keeps its own colour) and stores the lifted result in the elite pool.
+pub fn tabu_bound_elite<R: Rng>(s: &crate::zykov::ZykovState, iters: u64, rng: &mut R) -> usize {
+    let alive = s.alive_vertices();
+    let mut idx = vec![u32::MAX; s.n0];
+    for (i, &v) in alive.iter().enumerate() { idx[v] = i as u32; }
+    let adj: Vec<Vec<u32>> = alive.iter().map(|&v| (0..s.n0).filter(|&w| s.adjacent(v, w)).map(|w| idx[w]).collect()).collect();
+    let far = Instant::now() + Duration::from_secs(3600);
+    // start: DSATUR, or the elite projection if it can be repaired at its own k
+    let (kd, cd) = crate::heuristics::dsatur(s, rng, true);
+    let (mut best, mut col): (usize, Vec<usize>) = (kd, alive.iter().map(|&v| cd[v]).collect());
+    if let Some((ke, ce)) = ELITE.with(|e| e.borrow().first().cloned()) {
+        if ke < kd {
+            let mut t = Tabu::new(&adj, ke, alive.iter().map(|&v| (ce[v] as usize).min(ke - 1)).collect());
+            if t.run(iters, far, rng) { assert_legal(&adj, &t.col, ke); best = ke; col = t.col; }
+        }
+    }
+    let mut k = best.saturating_sub(1);
+    while k >= 1 && k + 1 > s.lb {
+        drop_colour(&mut col, k, rng);
+        let mut t = Tabu::new(&adj, k, col.clone());
+        if !t.run(iters, far, rng) { break; }
+        assert_legal(&adj, &t.col, k);
+        best = k;
+        col = t.col;
+        k -= 1;
+    }
+    // lift to the original graph and remember it
+    let mut lifted = vec![0u16; s.n0];
+    for v in 0..s.n0 { lifted[v] = col[idx[s.find(v)] as usize] as u16; }
+    elite_push(best, lifted);
+    best
+}
+
+/// Branching rule: among non-adjacent alive pairs pick the one the elite colourings agree on the
+/// most (same colour), ties broken by degree. Returns (u, v, agreement in [0,1]).
+pub fn consensus_pair(s: &crate::zykov::ZykovState) -> Option<(usize, usize, f64)> {
+    ELITE.with(|e| {
+        let e = e.borrow();
+        if e.is_empty() { return None; }
+        let alive = s.alive_vertices();
+        let deg: Vec<usize> = (0..s.n0).map(|v| s.degree(v)).collect();
+        let mut best: Option<(usize, usize, usize, usize)> = None; // (agree, degsum, u, v)
+        for (i, &u) in alive.iter().enumerate() {
+            for &v in &alive[i + 1..] {
+                if s.adjacent(u, v) { continue; }
+                let a = e.iter().filter(|(_, c)| c[u] == c[v]).count();
+                let key = (a, deg[u] + deg[v]);
+                if best.map_or(true, |b| key > (b.0, b.1)) { best = Some((a, key.1, u, v)); }
+            }
+        }
+        best.map(|(a, _, u, v)| (u, v, a as f64 / e.len() as f64))
+    })
+}

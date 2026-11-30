@@ -90,6 +90,19 @@ impl Playout<ZykovState> for TabuPlayout {
     }
 }
 
+/// Tabu playout warm-started from, and feeding, the elite pool.
+pub struct EliteTabuPlayout;
+impl Playout<ZykovState> for EliteTabuPlayout {
+    type Args = ();
+    fn playout(mut s: ZykovState, _: ()) -> ZykovState {
+        if !s.is_final() {
+            let it = TABU_ITERS.with(|t| t.get());
+            s.forced_ub = Some(sota::tabu_bound_elite(&s, it, &mut thread_rng()));
+        }
+        s
+    }
+}
+
 type TP = DefaultLazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>;
 type Mcts<'a, PP> = LazyMcts<'a, ZykovState, TP, PP, DefaultBackProp, ZykovEvaluator, (), f64>;
 
@@ -121,7 +134,7 @@ pub enum Method {
     Mcts(Branching, PlayoutKind, f64),
 }
 #[derive(Clone, Copy, Debug)]
-pub enum PlayoutKind { Random, Greedy, Dsatur, Tabu }
+pub enum PlayoutKind { Random, Greedy, Dsatur, Tabu, EliteTabu }
 
 impl Method {
     fn name(&self) -> String {
@@ -142,6 +155,7 @@ impl Method {
 fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
     BEST.with(|b| b.set(usize::MAX));
     TRACE.with(|t| t.borrow_mut().clear());
+    sota::elite_reset();
     START.with(|s| s.set(Some(Instant::now())));
     let start = START.with(|s| s.get().unwrap());
     let mut rng = thread_rng();
@@ -205,6 +219,7 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
                 PlayoutKind::Greedy => run_mcts::<GreedyPlayout>(&root, c, budget),
                 PlayoutKind::Dsatur => run_mcts::<DsaturPlayout>(&root, c, budget),
                 PlayoutKind::Tabu => run_mcts::<TabuPlayout>(&root, c, budget),
+                PlayoutKind::EliteTabu => run_mcts::<EliteTabuPlayout>(&root, c, budget),
             }
         }
     }
@@ -249,6 +264,11 @@ fn main() {
     methods.push(Method::WalkTabu);
     methods.push(Method::Mcts(Branching::Degree, PlayoutKind::Tabu, c0));
     methods.push(Method::Mcts(Branching::Full, PlayoutKind::Tabu, c0));
+    // tabu-guided selection: consensus branching + pruning, elite warm-started tabu playouts
+    methods.push(Method::Mcts(Branching::Consensus, PlayoutKind::EliteTabu, c0));
+    // ablations: warm start only (degree branching) / consensus only (cold tabu playouts)
+    methods.push(Method::Mcts(Branching::Degree, PlayoutKind::EliteTabu, c0));
+    methods.push(Method::Mcts(Branching::Consensus, PlayoutKind::Tabu, c0));
     methods.push(Method::Hea);
     if !method_filter.is_empty() {
         methods.retain(|m| method_filter.split(',').any(|f| f == m.name()));
