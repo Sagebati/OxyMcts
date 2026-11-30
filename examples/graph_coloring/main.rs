@@ -48,8 +48,29 @@ impl Evaluator<ZykovState, f64, ()> for ZykovEvaluator {
     fn evaluate_leaf(s: ZykovState, _t: &()) -> f64 {
         let ub = s.ub();
         improve(ub);
-        let range = (s.ub0 + 1).saturating_sub(s.lb).max(1) as f64;
-        ((s.ub0 + 1) as f64 - ub as f64).max(0.0) / range
+        reward(ub, s.lb, s.ub0)
+    }
+}
+
+/// Shape of the leaf reward as a function of the gap g = ub - lb (lb = clique bound at the root,
+/// the only lower bound on chi the solver knows), normalised by G = ub0 + 1 - lb, x = g / G:
+/// * Linear:      1 - x        (the report's n - ub, rescaled to [0, 1])
+/// * QuadPenalty: 1 - x^2      (gap penalised quadratically: big gaps cost much more)
+/// * QuadReward:  (1 - x)^2    (closeness rewarded quadratically: one colour less near the
+///                              best counts more than one colour less far from it)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RewardShape { Linear, QuadPenalty, QuadReward }
+static REWARD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+fn reward_shape() -> RewardShape {
+    match REWARD.load(std::sync::atomic::Ordering::Relaxed) { 1 => RewardShape::QuadPenalty, 2 => RewardShape::QuadReward, _ => RewardShape::Linear }
+}
+pub fn reward(ub: usize, lb: usize, ub0: usize) -> f64 {
+    let big_g = (ub0 + 1).saturating_sub(lb).max(1) as f64;
+    let x = (ub.saturating_sub(lb) as f64 / big_g).min(1.0);
+    match reward_shape() {
+        RewardShape::Linear => 1.0 - x,
+        RewardShape::QuadPenalty => 1.0 - x * x,
+        RewardShape::QuadReward => (1.0 - x) * (1.0 - x),
     }
 }
 
@@ -186,7 +207,11 @@ impl Method {
             Method::TabuCol => "tabucol".into(),
             Method::WalkTabu => "zykov_walk_tabu".into(),
             Method::Hea => "hea".into(),
-            Method::Mcts(b, p, c) => format!("mcts_{:?}_{:?}_c{}", b, p, c).to_lowercase(),
+            Method::Mcts(b, p, c) => format!("mcts_{:?}_{:?}_c{}", b, p, c).to_lowercase() + match reward_shape() {
+                RewardShape::Linear => "",
+                RewardShape::QuadPenalty => "_rquadpen",
+                RewardShape::QuadReward => "_rquadrew",
+            },
         }
     }
 }
@@ -289,6 +314,9 @@ fn main() {
     };
     let trace_out = arg(&args, "--trace", "");
     let tabu_iters: u64 = arg(&args, "--tabu-iters", "2000").parse().unwrap();
+    // leaf reward shape (MCTS method names get a suffix when it is not linear)
+    REWARD.store(match arg(&args, "--reward", "linear").as_str() {
+        "linear" => 0, "quadpen" => 1, "quadrew" => 2, r => panic!("unknown --reward {}", r) }, std::sync::atomic::Ordering::Relaxed);
     // big stacks: the exact branch and bound recurses once per vertex
     rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(256 << 20).build_global().unwrap();
 
@@ -465,6 +493,19 @@ mod tests {
         let g = Graph::parse_dimacs(p);
         let (ub, it) = run(Method::Mcts(Branching::TopK, PlayoutKind::DsaturCached, 0.5), &g, Duration::from_millis(300));
         assert!(ub >= 5 && it > 0);
+    }
+
+    #[test]
+    fn reward_shapes() {
+        // lb = 10, ub0 = 19 -> G = 10
+        assert!((reward(10, 10, 19) - 1.0).abs() < 1e-12);
+        assert!((reward(20, 10, 19) - 0.0).abs() < 1e-12);
+        assert!((reward(15, 10, 19) - 0.5).abs() < 1e-12);
+        REWARD.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert!((reward(15, 10, 19) - 0.75).abs() < 1e-12);
+        REWARD.store(2, std::sync::atomic::Ordering::Relaxed);
+        assert!((reward(15, 10, 19) - 0.25).abs() < 1e-12);
+        REWARD.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[test]
