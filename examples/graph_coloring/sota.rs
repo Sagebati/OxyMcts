@@ -20,16 +20,17 @@ struct Tabu<'a> {
     k: usize,
     col: Vec<usize>,
     gamma: Vec<u32>,     // n*k: neighbours of v with colour c
-    tabu: Vec<u64>,      // n*k: iteration until which (v,c) is tabu
+    tabu: Vec<u32>,      // n*k: iteration until which (v,c) is tabu
     conf: Vec<u32>,      // conflicting vertices
     pos: Vec<usize>,     // position in conf or usize::MAX
     f: usize,            // # conflicting edges
+    pub done: u64,       // iterations run
 }
 
 impl<'a> Tabu<'a> {
     fn new(adj: &'a [Vec<u32>], k: usize, col: Vec<usize>) -> Self {
         let n = adj.len();
-        let mut t = Tabu { adj, k, col, gamma: vec![0; n * k], tabu: vec![0; n * k], conf: vec![], pos: vec![usize::MAX; n], f: 0 };
+        let mut t = Tabu { adj, k, col, gamma: vec![0; n * k], tabu: vec![0; n * k], conf: vec![], pos: vec![usize::MAX; n], f: 0, done: 0 };
         for v in 0..n {
             for &w in &adj[v] { t.gamma[v * k + t.col[w as usize]] += 1; }
         }
@@ -60,10 +61,12 @@ impl<'a> Tabu<'a> {
         self.refresh(v);
     }
     /// Runs at most `max_iter` iterations (or until time is up); returns true if legal.
-    fn run<R: Rng>(&mut self, max_iter: u64, deadline: Instant, rng: &mut R) -> bool {
+    /// Previous inner loop (benchmark reference).
+    fn run_ref<R: Rng>(&mut self, max_iter: u64, deadline: Instant, rng: &mut R) -> bool {
         let k = self.k;
         let mut best_f = self.f;
         for it in 1..=max_iter {
+            self.done = it - 1;
             if self.f == 0 { return true; }
             if it & 255 == 0 && Instant::now() > deadline { return false; }
             let (mut bv, mut bc, mut bd, mut ties) = (usize::MAX, 0, i64::MAX, 0u32);
@@ -73,10 +76,74 @@ impl<'a> Tabu<'a> {
                 for c in 0..k {
                     if c == self.col[v] { continue; }
                     let d = self.gamma[v * k + c] as i64 - cur;
-                    let ok = self.tabu[v * k + c] <= it || (self.f as i64 + d) < best_f as i64;
+                    let ok = self.tabu[v * k + c] as u64 <= it || (self.f as i64 + d) < best_f as i64;
                     if !ok { continue; }
                     if d < bd { bv = v; bc = c; bd = d; ties = 1; }
                     else if d == bd { ties += 1; if rng.gen_range(0..ties) == 0 { bv = v; bc = c; } }
+                }
+            }
+            if bv == usize::MAX {
+                bv = self.conf[rng.gen_range(0..self.conf.len())] as usize;
+                bc = (self.col[bv] + 1 + rng.gen_range(0..k - 1)) % k;
+            }
+            let old = self.col[bv];
+            self.mv(bv, bc);
+            self.tabu[bv * k + old] = (it + rng.gen_range(0..10) + (0.6 * self.conf.len() as f64) as u64).min(u32::MAX as u64) as u32;
+            best_f = best_f.min(self.f);
+        }
+        self.done = max_iter;
+        self.f == 0
+    }
+    /// TabuCol iterations: move the conflicting vertex to the colour that most reduces the
+    /// conflicts, among non-tabu moves (or tabu moves that beat the best f: aspiration); ties at
+    /// random. Two passes per iteration: a branch-free pass computes the best allowed move value of
+    /// every conflicting vertex (the compiler vectorises it), then only the vertices reaching the
+    /// global best are scanned again to draw uniformly among the tied moves.
+    fn run<R: Rng>(&mut self, max_iter: u64, deadline: Instant, rng: &mut R) -> bool {
+        let k = self.k;
+        let mut best_f = self.f as i32;
+        let mut x: u64 = rng.gen::<u64>() | 1; // xorshift64 for ties and tenure
+        let mut next = move || { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x };
+        let mut vmin: Vec<i32> = Vec::with_capacity(self.adj.len());
+        for it in 1..=max_iter {
+            self.done = it - 1;
+            if self.f == 0 { return true; }
+            if it & 255 == 0 && Instant::now() > deadline { return false; }
+            let it32 = it.min(u32::MAX as u64) as u32;
+            let thr = best_f - self.f as i32; // aspiration: a tabu move is allowed if d < thr
+            vmin.clear();
+            let mut bd = i32::MAX;
+            for &v in &self.conf {
+                let base = v as usize * k;
+                let cv = self.col[v as usize];
+                let g = &self.gamma[base..base + k];
+                let tb = &self.tabu[base..base + k];
+                let cur = g[cv] as i32;
+                let mut m = i32::MAX;
+                for c in 0..k {
+                    let d = g[c] as i32 - cur;
+                    let ok = (tb[c] <= it32) | (d < thr);
+                    m = m.min(if ok & (c != cv) { d } else { i32::MAX });
+                }
+                vmin.push(m);
+                bd = bd.min(m);
+            }
+            let (mut bv, mut bc) = (usize::MAX, 0);
+            if bd != i32::MAX {
+                let mut ties = 0u64;
+                for (i, &v) in self.conf.iter().enumerate() {
+                    if vmin[i] != bd { continue; }
+                    let v = v as usize;
+                    let base = v * k;
+                    let cv = self.col[v];
+                    let cur = self.gamma[base + cv] as i32;
+                    for c in 0..k {
+                        let d = self.gamma[base + c] as i32 - cur;
+                        if d != bd || c == cv { continue; }
+                        if self.tabu[base + c] > it32 && d >= thr { continue; }
+                        ties += 1;
+                        if next() % ties == 0 { bv = v; bc = c; }
+                    }
                 }
             }
             if bv == usize::MAX { // everything tabu: random move on a conflicting vertex
@@ -85,11 +152,36 @@ impl<'a> Tabu<'a> {
             }
             let old = self.col[bv];
             self.mv(bv, bc);
-            self.tabu[bv * k + old] = it + rng.gen_range(0..10) + (0.6 * self.conf.len() as f64) as u64;
-            best_f = best_f.min(self.f);
+            self.tabu[bv * k + old] = (it + next() % 10 + (0.6 * self.conf.len() as f64) as u64).min(u32::MAX as u64) as u32;
+            best_f = best_f.min(self.f as i32);
         }
+        self.done = max_iter;
         self.f == 0
     }
+}
+
+/// Benchmark: TabuCol at fixed k from a DSATUR colouring squeezed to k colours, for `iters`
+/// iterations (stops early if legal). Returns ((iterations run, sum of |conflicting vertices|), seconds).
+pub fn bench_tabu(s: &crate::zykov::ZykovState, k: usize, iters: u64, reference: bool) -> ((u64, u64), f64) {
+    let mut rng = rand::thread_rng();
+    let alive = s.alive_vertices();
+    let adj: Vec<Vec<u32>> = alive.iter().map(|&v| (0..s.n0).filter(|&w| s.adjacent(v, w)).map(|w| w as u32).collect()).collect();
+    let (_, cd) = crate::heuristics::dsatur(s, &mut rng, true);
+    let mut col: Vec<usize> = alive.iter().map(|&v| cd[v]).collect();
+    drop_colour(&mut col, k, &mut rng);
+    let mut t = Tabu::new(&adj, k, col);
+    let far = Instant::now() + Duration::from_secs(3600);
+    let mut conf_sum = 0u64;
+    let t0 = Instant::now();
+    let mut done = 0;
+    // in chunks, to sample the conflict-list size
+    while done < iters {
+        let ok = if reference { t.run_ref(1000, far, &mut rng) } else { t.run(1000, far, &mut rng) };
+        if ok { break; }
+        conf_sum += 1000 * t.conf.len() as u64;
+        done += 1000;
+    }
+    (((done).max(1), conf_sum.max(1)), t0.elapsed().as_secs_f64())
 }
 
 /// Independent check of every colouring we report (O(m), once per k).
@@ -219,34 +311,47 @@ fn elite_push(k: usize, col: Vec<u16>) {
 /// Like `tabu_bound`, but warm-starts from the best elite colouring (projected on the reduced
 /// graph: an alive vertex keeps its own colour) and stores the lifted result in the elite pool.
 pub fn tabu_bound_elite<R: Rng>(s: &crate::zykov::ZykovState, iters: u64, rng: &mut R) -> usize {
+    use crate::profile::{count, timed, SIM_ADJ, SIM_DSATUR, SIM_FAIL, SIM_LIFT, SIM_OK, SIM_WARM};
     let alive = s.alive_vertices();
     let mut idx = vec![u32::MAX; s.n0];
     for (i, &v) in alive.iter().enumerate() { idx[v] = i as u32; }
-    let adj: Vec<Vec<u32>> = alive.iter().map(|&v| (0..s.n0).filter(|&w| s.adjacent(v, w)).map(|w| idx[w]).collect()).collect();
+    let adj: Vec<Vec<u32>> = timed(SIM_ADJ, || alive.iter().map(|&v| (0..s.n0).filter(|&w| s.adjacent(v, w)).map(|w| idx[w]).collect()).collect());
     let far = Instant::now() + Duration::from_secs(3600);
     // start: DSATUR, or the elite projection if it can be repaired at its own k
-    let (kd, cd) = crate::heuristics::dsatur(s, rng, true);
+    let (kd, cd) = timed(SIM_DSATUR, || crate::heuristics::dsatur(s, rng, true));
     let (mut best, mut col): (usize, Vec<usize>) = (kd, alive.iter().map(|&v| cd[v]).collect());
     if let Some((ke, ce)) = ELITE.with(|e| e.borrow().first().cloned()) {
         if ke < kd {
-            let mut t = Tabu::new(&adj, ke, alive.iter().map(|&v| (ce[v] as usize).min(ke - 1)).collect());
-            if t.run(iters, far, rng) { assert_legal(&adj, &t.col, ke); best = ke; col = t.col; }
+            timed(SIM_WARM, || {
+                let mut t = Tabu::new(&adj, ke, alive.iter().map(|&v| (ce[v] as usize).min(ke - 1)).collect());
+                let ok = t.run(iters, far, rng);
+                count(SIM_WARM, t.done);
+                if ok { assert_legal(&adj, &t.col, ke); best = ke; col = t.col; }
+            });
         }
     }
     let mut k = best.saturating_sub(1);
     while k >= 1 && k + 1 > s.lb {
         drop_colour(&mut col, k, rng);
+        let t0 = Instant::now();
         let mut t = Tabu::new(&adj, k, col.clone());
-        if !t.run(iters, far, rng) { break; }
+        let ok = t.run(iters, far, rng);
+        let phase = if ok { SIM_OK } else { SIM_FAIL };
+        timed(phase, || ()); // count the call
+        crate::profile::add_time(phase, t0.elapsed().as_secs_f64());
+        count(phase, t.done);
+        if !ok { break; }
         assert_legal(&adj, &t.col, k);
         best = k;
         col = t.col;
         k -= 1;
     }
     // lift to the original graph and remember it
-    let mut lifted = vec![0u16; s.n0];
-    for v in 0..s.n0 { lifted[v] = col[idx[s.find(v)] as usize] as u16; }
-    elite_push(best, lifted);
+    timed(SIM_LIFT, || {
+        let mut lifted = vec![0u16; s.n0];
+        for v in 0..s.n0 { lifted[v] = col[idx[s.find(v)] as usize] as u16; }
+        elite_push(best, lifted);
+    });
     best
 }
 

@@ -436,6 +436,12 @@ fn main() {
         if g.n <= max_n { insts.push((name, g)); }
     }
     if args.iter().any(|a| a == "--profile") {
+        TABU_ITERS.with(|t| t.set(tabu_iters));
+        println!("TabuCol iteration cost: fixed k = (best known chi, or DSATUR - 1) on the original graph, 100000 iterations, median of 3\n");
+        println!("| instance | n | k | ns per iteration (previous loop) | ns per iteration (current) | mean conflicting vertices | ns per (vertex, colour) checked |");
+        println!("|---|---|---|---|---|---|---|");
+        for (name, g) in &insts { profile::tabu_iter(name, g, targets.get(name).copied()); }
+        println!();
         println!("Moves: ns per move, mean over a whole sequence of degree-rule moves replayed from the root (sequence length in brackets).");
         println!("Others: states sampled along random Zykov walks; tabu = tabu_bound with 20000 iterations.\n");
         println!("| instance | n | clone root (ns) | contraction (ns) | addition (ns) | degree move choice (ns) | top-16 full scan (us) | top-16 fast (us) | DSATUR (us) | tabu (us) |");
@@ -446,6 +452,13 @@ fn main() {
         println!("|---|---|---|---|---|---|---|---|---|");
         for (name, g) in &insts {
             for &m in &methods { profile::breakdown(name, g, m, budget.as_secs_f64()); }
+        }
+        let rows = profile::take_sim_rows();
+        if !rows.is_empty() {
+            println!("\nTabu simulation breakdown (% of simulation time; tabu iterations per simulation)\n");
+            println!("| instance | method | us per simulation | adjacency lists | DSATUR | elite repair | successful levels | failing level | lift + elite | ns per tabu iteration |");
+            println!("|---|---|---|---|---|---|---|---|---|---|");
+            for r in rows { println!("{r}"); }
         }
         return;
     }

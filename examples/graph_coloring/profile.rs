@@ -13,8 +13,25 @@ pub const DO_MOVE: usize = 0;
 pub const LEGAL: usize = 1;
 pub const PLAYOUT: usize = 2;
 pub const ITER: usize = 3;
+// phases of a tabu simulation (tabu_bound_elite)
+pub const SIM_ADJ: usize = 4;    // adjacency lists of the reduced graph
+pub const SIM_DSATUR: usize = 5; // DSATUR start
+pub const SIM_WARM: usize = 6;   // repair of the projected elite colouring
+pub const SIM_OK: usize = 7;     // descent levels that succeed
+pub const SIM_FAIL: usize = 8;   // the last, failing level
+pub const SIM_LIFT: usize = 9;   // lift to G + elite pool
+const NK: usize = 10;
 pub static ON: AtomicBool = AtomicBool::new(false);
-thread_local! { static ACC: RefCell<[(u64, f64); 4]> = RefCell::new([(0, 0.0); 4]); }
+thread_local! {
+    static ACC: RefCell<[(u64, f64); NK]> = RefCell::new([(0, 0.0); NK]);
+    static CNT: RefCell<[u64; NK]> = RefCell::new([0; NK]); // tabu iterations per phase
+    static SIM_ROWS: RefCell<Vec<String>> = RefCell::new(vec![]);
+}
+#[inline]
+pub fn count(k: usize, n: u64) {
+    if ON.load(Ordering::Relaxed) { CNT.with(|c| c.borrow_mut()[k] += n); }
+}
+pub fn take_sim_rows() -> Vec<String> { SIM_ROWS.with(|r| std::mem::take(&mut *r.borrow_mut())) }
 
 #[inline]
 pub fn timed<T>(k: usize, f: impl FnOnce() -> T) -> T {
@@ -25,8 +42,12 @@ pub fn timed<T>(k: usize, f: impl FnOnce() -> T) -> T {
     ACC.with(|a| { let mut a = a.borrow_mut(); a[k].0 += 1; a[k].1 += dt; });
     r
 }
-fn reset() { ACC.with(|a| *a.borrow_mut() = [(0, 0.0); 4]); }
-fn snapshot() -> [(u64, f64); 4] { ACC.with(|a| *a.borrow()) }
+/// Adds time to a phase without counting a call.
+pub fn add_time(k: usize, dt: f64) {
+    if ON.load(Ordering::Relaxed) { ACC.with(|a| a.borrow_mut()[k].1 += dt); }
+}
+fn reset() { ACC.with(|a| *a.borrow_mut() = [(0, 0.0); NK]); CNT.with(|c| *c.borrow_mut() = [0; NK]); }
+fn snapshot() -> [(u64, f64); NK] { ACC.with(|a| *a.borrow()) }
 
 /// Average time of `f` in microseconds over `reps` calls.
 fn us<T>(reps: usize, mut f: impl FnMut() -> T) -> f64 {
@@ -109,4 +130,38 @@ pub fn breakdown(name: &str, g: &Graph, m: crate::Method, secs: f64) {
              pct(a[LEGAL].1), 1e6 * a[LEGAL].1 / a[LEGAL].0.max(1) as f64,
              pct(a[PLAYOUT].1), 1e6 * a[PLAYOUT].1 / a[PLAYOUT].0.max(1) as f64,
              pct(other));
+    // simulation phases (tabu playouts only)
+    let cnt = CNT.with(|c| *c.borrow());
+    let play = a[PLAYOUT].1;
+    if a[SIM_ADJ].0 > 0 && play > 0.0 {
+        let sims = a[SIM_ADJ].0 as f64;
+        let ph = |k: usize| format!("{:.1}%", 100.0 * a[k].1 / play);
+        let it = |k: usize| cnt[k] as f64 / sims;
+        let tabu_t = a[SIM_WARM].1 + a[SIM_OK].1 + a[SIM_FAIL].1;
+        let tabu_it = (cnt[SIM_WARM] + cnt[SIM_OK] + cnt[SIM_FAIL]) as f64;
+        SIM_ROWS.with(|r| r.borrow_mut().push(format!(
+            "| {name} | {} | {:.0} | {} | {} | {} ({:.0} it) | {} ({:.0} it, {:.1} levels) | {} ({:.0} it) | {} | {:.0} |",
+            m.name(), 1e6 * play / sims, ph(SIM_ADJ), ph(SIM_DSATUR), ph(SIM_WARM), it(SIM_WARM),
+            ph(SIM_OK), it(SIM_OK), a[SIM_OK].0 as f64 / sims, ph(SIM_FAIL), it(SIM_FAIL), ph(SIM_LIFT),
+            1e9 * tabu_t / tabu_it.max(1.0))));
+    }
+}
+
+/// Cost of one TabuCol iteration on the original graph at a hard k (no restarts): previous and
+/// current inner loop, alternated 3 times each.
+pub fn tabu_iter(name: &str, g: &Graph, chi: Option<usize>) {
+    let root = ZykovState::new(g, Branching::Degree);
+    let k = chi.unwrap_or(root.ub0 - 1).max(2);
+    let (mut r, mut c) = (vec![], vec![]);
+    let mut conf = 0.0;
+    for _ in 0..3 {
+        for reference in [true, false] {
+            let ((iters, conf_sum), dt) = crate::sota::bench_tabu(&root, k, 100_000, reference);
+            let ns = 1e9 * dt / iters as f64;
+            if reference { r.push(ns) } else { c.push(ns); conf = conf_sum as f64 / iters as f64; }
+        }
+    }
+    let med = |v: &mut Vec<f64>| { v.sort_by(|a, b| a.partial_cmp(b).unwrap()); v[v.len() / 2] };
+    let (mr, mc) = (med(&mut r), med(&mut c));
+    println!("| {name} | {} | {k} | {:.0} | {:.0} | {:.1} | {:.2} |", g.n, mr, mc, conf, mc / (conf * (k - 1) as f64).max(1.0));
 }
