@@ -15,3 +15,7 @@ queen14_14,196,4186,tabucol,0,15,6
 DSJR500.1c,500,121275,mcts_consensus_elitetabu_c0.5,0,86,35088
 queen15_15,225,5180,mcts_topk_elitetabu_c0.5,1,17,2256
 le450_25d,450,17425,hea,0,26,3322
+queen14_14,196,4186,tabucol,1,15,6
+DSJR500.1c,500,121275,mcts_consensus_elitetabu_c0.5,1,86,54850
+queen15_15,225,5180,mcts_topk_elitetabu_c0.5,2,16,1284
+le450_25d,450,17425,hea,1,26,6518
