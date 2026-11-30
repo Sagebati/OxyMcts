@@ -3,6 +3,7 @@
 //! cargo run --release --example graph_coloring -- --dir data/dimacs --budget 3 --runs 5 --out results.csv
 mod exact;
 mod heuristics;
+mod profile;
 mod sota;
 mod zykov;
 
@@ -208,6 +209,13 @@ impl<P: Playout<ZykovState, Args = ()>> Playout<ZykovState> for Cached<P> {
     }
 }
 
+/// Times the playout (only when --profile is on).
+pub struct Timed<P>(std::marker::PhantomData<P>);
+impl<P: Playout<ZykovState, Args = ()>> Playout<ZykovState> for Timed<P> {
+    type Args = ();
+    fn playout(s: ZykovState, _: ()) -> ZykovState { profile::timed(profile::PLAYOUT, || P::playout(s, ())) }
+}
+
 type TP = DefaultLazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>;
 /// Progressive widening (K = 1, alpha = 0.5) over best-first ranked moves.
 type PW = ProgressiveWideningTreePolicy<ZykovState, ZykovEvaluator, (), f64, DefaultWidening>;
@@ -219,7 +227,7 @@ fn run_mcts<PP: Playout<ZykovState, Args = ()>>(root: &ZykovState, c: f64, budge
 
 fn run_mcts_with<T: LazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>, PP: Playout<ZykovState, Args = ()>>(
     root: &ZykovState, c: f64, budget: Duration) -> (usize, u64) {
-    let mut mcts = Mcts::<T, PP>::new(root);
+    let mut mcts = Mcts::<T, Timed<PP>>::new(root);
     let (start, mut it) = (START.with(|s| s.get().unwrap()), 0u64);
     // Each node stores its unexpanded moves; with full branching that is ~n^2 moves per node, so the
     // tree is capped at MEM_CAP bytes (one node per iteration at most). Binary trees never hit it.
@@ -427,6 +435,19 @@ fn main() {
         let g = Graph::parse_dimacs(p.to_str().unwrap());
         if g.n <= max_n { insts.push((name, g)); }
     }
+    if args.iter().any(|a| a == "--profile") {
+        println!("Times in microseconds (states sampled along random Zykov walks; tabu = tabu_bound with 20000 iterations)\n");
+        println!("| instance | n | clone root | contraction | addition | clique check | moves (degree) | top-16 (full scan) | top-16 (fast) | DSATUR | tabu |");
+        println!("|---|---|---|---|---|---|---|---|---|---|---|");
+        for (name, g) in &insts { profile::micro(name, g); }
+        println!("\nMCTS iteration breakdown ({budget:?} per method; % of wall time, mean per call)\n");
+        println!("| instance | method | iterations | ub | iter/s | do_move (replay) | legals_moves | playout | other |");
+        println!("|---|---|---|---|---|---|---|---|---|");
+        for (name, g) in &insts {
+            for &m in &methods { profile::breakdown(name, g, m, budget.as_secs_f64()); }
+        }
+        return;
+    }
     eprintln!("{} instances, {} methods, {} runs, {:?} budget", insts.len(), methods.len(), runs, budget);
 
     let mut tasks = vec![];
@@ -587,6 +608,37 @@ mod tests {
         assert!((reward(12, 10, 19, 100) - 2.5 / 4.0).abs() < 1e-12);
         sims_reset();
         set_reward(RewardShape::Linear);
+    }
+
+    /// The fast top-k ranking selects pairs with the same scores as the full O(n^2) scan.
+    #[test]
+    fn topk_fast_matches_reference() {
+        for file in ["queen8_8", "DSJC125.5", "le450_15c"] {
+            let p = format!("data/dimacs/{file}.col");
+            if !std::path::Path::new(&p).exists() { continue; }
+            let g = Graph::parse_dimacs(&p);
+            let mut rng = thread_rng();
+            sota::elite_reset();
+            let root = ZykovState::new(&g, Branching::TopK);
+            let depth_max = root.n0.saturating_sub(root.lb).max(1);
+            for i in 0..12 {
+                let mut s = root.clone();
+                random_walk(&mut s, rng.gen_range(0..=depth_max / 2), &mut rng);
+                if s.is_final() { continue; }
+                if i % 3 == 0 { sota::tabu_bound_elite(&s, 2000, &mut rng); } // grow the elite pool
+                let score = |m: &ZMove| {
+                    let (u, v) = (m.u as usize, m.v as usize);
+                    let agree = sota::ELITE.with(|e| e.borrow().iter().filter(|(_, c)| c[u] == c[v]).count());
+                    let common: u32 = s.row(u).iter().zip(s.row(v)).map(|(a, b)| (a & b).count_ones()).sum();
+                    (agree, common, s.degree(u) + s.degree(v), m.contract)
+                };
+                let mut a: Vec<_> = s.topk_moves(16).iter().map(score).collect();
+                let mut b: Vec<_> = s.topk_moves_ref(16).iter().map(score).collect();
+                a.sort(); b.sort();
+                assert_eq!(a, b, "{file}: fast and reference top-k differ");
+            }
+        }
+        sota::elite_reset();
     }
 
     #[test]

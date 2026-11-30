@@ -190,7 +190,7 @@ impl ZykovState {
         self.forced_ub.unwrap_or(self.n_alive)
     }
 
-    fn compute_clique(&self) -> bool {
+    pub fn compute_clique(&self) -> bool {
         bits(&self.alive).all(|v| self.degree(v) + 1 == self.n_alive)
     }
 
@@ -255,7 +255,64 @@ impl ZykovState {
     /// colourings (same colour) if any, then common neighbours (Dutton), then degree sum.
     /// Contraction comes first when the pair is likely to share a colour; a pair on which >= 90%
     /// of >= 3 elite colourings agree only keeps its Contraction (the Addition is pruned).
+    /// Same ranking as `topk_moves_ref`, without scoring all O(n^2) pairs: the agreement of a pair
+    /// is counted only for pairs that share a colour in some elite colouring (walking the colour
+    /// classes), and common neighbours are computed only for the pairs at the top agreement
+    /// levels that can still enter the top k.
     pub fn topk_moves(&self, k: usize) -> Vec<ZMove> {
+        let n_elite = crate::sota::ELITE.with(|e| e.borrow().len());
+        if n_elite == 0 { return self.topk_moves_ref(k); }
+        let alive = self.alive_vertices();
+        let deg: Vec<usize> = { let mut d = vec![0; self.n0]; for &u in &alive { d[u] = self.degree(u); } d };
+        let by_level: Vec<Vec<(usize, usize)>> = crate::sota::ELITE.with(|e| {
+            let e = e.borrow();
+            // colour classes of each elite colouring, restricted to alive vertices
+            let classes: Vec<Vec<Vec<u16>>> = e.iter().map(|(_, c)| {
+                let mut cl: Vec<Vec<u16>> = vec![];
+                for &u in &alive {
+                    let col = c[u] as usize;
+                    if cl.len() <= col { cl.resize(col + 1, vec![]); }
+                    cl[col].push(u as u16);
+                }
+                cl
+            }).collect();
+            let mut cnt = vec![0u8; self.n0];
+            let mut touched: Vec<usize> = vec![];
+            let mut by_level: Vec<Vec<(usize, usize)>> = vec![vec![]; e.len() + 1];
+            for &u in &alive {
+                for (ei, (_, c)) in e.iter().enumerate() {
+                    for &v in &classes[ei][c[u] as usize] {
+                        let v = v as usize;
+                        if v <= u { continue; }
+                        if cnt[v] == 0 { touched.push(v); }
+                        cnt[v] += 1;
+                    }
+                }
+                for &v in &touched {
+                    if !self.adjacent(u, v) { by_level[cnt[v] as usize].push((u, v)); }
+                    cnt[v] = 0;
+                }
+                touched.clear();
+            }
+            by_level
+        });
+        // take whole agreement levels from the top until k pairs are reached
+        let mut cands: Vec<((usize, usize, usize), usize, usize)> = vec![];
+        for level in (1..by_level.len()).rev() {
+            if cands.len() >= k { break; }
+            for &(u, v) in &by_level[level] {
+                let common: u32 = self.row(u).iter().zip(self.row(v)).map(|(a, b)| (a & b).count_ones()).sum();
+                cands.push(((level, common as usize, deg[u] + deg[v]), u, v));
+            }
+        }
+        if cands.len() < k { return self.topk_moves_ref(k); } // too few agreeing pairs: full scan
+        cands.select_nth_unstable_by(k - 1, |a, b| b.0.cmp(&a.0));
+        cands.truncate(k);
+        cands.sort_by(|a, b| b.0.cmp(&a.0));
+        Self::order_moves(cands, n_elite)
+    }
+
+    pub fn topk_moves_ref(&self, k: usize) -> Vec<ZMove> {
         let alive = self.alive_vertices();
         let deg: Vec<usize> = (0..self.n0).map(|v| self.degree(v)).collect();
         crate::sota::ELITE.with(|e| {
@@ -274,18 +331,26 @@ impl ZykovState {
             cands.select_nth_unstable_by(k - 1, |a, b| b.0.cmp(&a.0));
             cands.truncate(k);
             cands.sort_by(|a, b| b.0.cmp(&a.0));
+            Self::order_moves(cands, e.len())
+        })
+    }
+
+    /// Contraction first if the pair is likely to share a colour; prune the Addition if >= 90%
+    /// of >= 3 elite colourings agree.
+    fn order_moves(cands: Vec<((usize, usize, usize), usize, usize)>, n_elite: usize) -> Vec<ZMove> {
+        {
             let mut out = vec![];
             for ((agree, _, _), u, v) in cands {
                 let (u16_, v16) = (u as u16, v as u16);
                 let c = ZMove { u: u16_, v: v16, contract: true };
                 let a = ZMove { u: u16_, v: v16, contract: false };
-                let frac = if e.is_empty() { 1.0 } else { agree as f64 / e.len() as f64 };
-                if e.len() >= 3 && frac >= 0.9 { out.push(c); }
+                let frac = if n_elite == 0 { 1.0 } else { agree as f64 / n_elite as f64 };
+                if n_elite >= 3 && frac >= 0.9 { out.push(c); }
                 else if frac >= 0.5 { out.push(c); out.push(a); }
                 else { out.push(a); out.push(c); }
             }
             out
-        })
+        }
     }
 }
 
@@ -294,6 +359,25 @@ impl GameTrait for ZykovState {
     type Move = ZMove;
 
     fn legals_moves(&self) -> Vec<ZMove> {
+        crate::profile::timed(crate::profile::LEGAL, || self.legals_moves_inner())
+    }
+    fn do_move(&mut self, m: &ZMove) {
+        crate::profile::timed(crate::profile::DO_MOVE, || self.do_move_inner(m))
+    }
+    fn get_winner(&self) {}
+    fn player_turn(&self) {}
+    /// Not used by the default policies (they never look at it).
+    fn hash(&self) -> u64 {
+        self.n_alive as u64
+    }
+    fn is_final(&self) -> bool {
+        self.forced_ub.is_some() || self.clique
+    }
+}
+
+impl ZykovState {
+    pub fn legals_moves_inner_pub(&self) -> Vec<ZMove> { self.legals_moves_inner() }
+    fn legals_moves_inner(&self) -> Vec<ZMove> {
         if self.is_final() {
             return vec![];
         }
@@ -328,16 +412,7 @@ impl GameTrait for ZykovState {
         }
     }
 
-    fn player_turn(&self) {}
-    /// Not used by the default policies (they never look at it).
-    fn hash(&self) -> u64 {
-        self.n_alive as u64
-    }
-    fn is_final(&self) -> bool {
-        self.forced_ub.is_some() || self.clique
-    }
-
-    fn do_move(&mut self, m: &ZMove) {
+    pub fn do_move_inner(&mut self, m: &ZMove) {
         let (u, v) = (m.u as usize, m.v as usize);
         let w = self.words;
         if m.contract {
@@ -365,7 +440,6 @@ impl GameTrait for ZykovState {
         self.clique = self.compute_clique();
     }
 
-    fn get_winner(&self) {}
 }
 
 /// Random binary-tree-style walk used by a baseline: apply `k` random Zykov moves.
