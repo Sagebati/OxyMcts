@@ -48,7 +48,7 @@ impl Evaluator<ZykovState, f64, ()> for ZykovEvaluator {
     fn evaluate_leaf(s: ZykovState, _t: &()) -> f64 {
         let ub = s.ub();
         improve(ub);
-        reward(ub, s.lb, s.ub0)
+        reward(ub, s.lb, s.ub0, s.n0)
     }
 }
 
@@ -58,19 +58,28 @@ impl Evaluator<ZykovState, f64, ()> for ZykovEvaluator {
 /// * QuadPenalty: 1 - x^2      (gap penalised quadratically: big gaps cost much more)
 /// * QuadReward:  (1 - x)^2    (closeness rewarded quadratically: one colour less near the
 ///                              best counts more than one colour less far from it)
+/// * NPow(k):     ((n - ub) / (n - lb))^(n / k)   the report's n - ub, normalised and raised to
+///                a power that grows with the number of vertices n; since
+///                (1 - g/(n - lb))^(n/k) ~ exp(-g / k), each colour above lb divides the
+///                reward by about e^(1/k), whatever the size of the graph.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RewardShape { Linear, QuadPenalty, QuadReward }
+pub enum RewardShape { Linear, QuadPenalty, QuadReward, NPow(u8) }
 static REWARD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 fn reward_shape() -> RewardShape {
-    match REWARD.load(std::sync::atomic::Ordering::Relaxed) { 1 => RewardShape::QuadPenalty, 2 => RewardShape::QuadReward, _ => RewardShape::Linear }
+    match REWARD.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => RewardShape::Linear, 1 => RewardShape::QuadPenalty, 2 => RewardShape::QuadReward, k => RewardShape::NPow(k - 2) }
 }
-pub fn reward(ub: usize, lb: usize, ub0: usize) -> f64 {
+pub fn reward(ub: usize, lb: usize, ub0: usize, n: usize) -> f64 {
     let big_g = (ub0 + 1).saturating_sub(lb).max(1) as f64;
     let x = (ub.saturating_sub(lb) as f64 / big_g).min(1.0);
     match reward_shape() {
         RewardShape::Linear => 1.0 - x,
         RewardShape::QuadPenalty => 1.0 - x * x,
         RewardShape::QuadReward => (1.0 - x) * (1.0 - x),
+        RewardShape::NPow(k) => {
+            let base = (n.saturating_sub(ub) as f64 / n.saturating_sub(lb).max(1) as f64).clamp(0.0, 1.0);
+            base.powf(n as f64 / k as f64)
+        }
     }
 }
 
@@ -208,10 +217,12 @@ impl Method {
             Method::WalkTabu => "zykov_walk_tabu".into(),
             Method::Hea => "hea".into(),
             Method::Mcts(b, p, c) => format!("mcts_{:?}_{:?}_c{}", b, p, c).to_lowercase() + match reward_shape() {
-                RewardShape::Linear => "",
-                RewardShape::QuadPenalty => "_rquadpen",
-                RewardShape::QuadReward => "_rquadrew",
-            },
+                RewardShape::Linear => String::new(),
+                RewardShape::QuadPenalty => "_rquadpen".into(),
+                RewardShape::QuadReward => "_rquadrew".into(),
+                RewardShape::NPow(1) => "_rnpow".into(),
+                RewardShape::NPow(k) => format!("_rnpow{}", k),
+            }.as_ref(),
         }
     }
 }
@@ -316,7 +327,9 @@ fn main() {
     let tabu_iters: u64 = arg(&args, "--tabu-iters", "2000").parse().unwrap();
     // leaf reward shape (MCTS method names get a suffix when it is not linear)
     REWARD.store(match arg(&args, "--reward", "linear").as_str() {
-        "linear" => 0, "quadpen" => 1, "quadrew" => 2, r => panic!("unknown --reward {}", r) }, std::sync::atomic::Ordering::Relaxed);
+        "linear" => 0, "quadpen" => 1, "quadrew" => 2,
+        r if r.starts_with("npow") => 2 + r[4..].parse::<u8>().unwrap_or(1), // npow = n, npow4 = n/4
+        r => panic!("unknown --reward {}", r) }, std::sync::atomic::Ordering::Relaxed);
     // big stacks: the exact branch and bound recurses once per vertex
     rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(256 << 20).build_global().unwrap();
 
@@ -498,13 +511,19 @@ mod tests {
     #[test]
     fn reward_shapes() {
         // lb = 10, ub0 = 19 -> G = 10
-        assert!((reward(10, 10, 19) - 1.0).abs() < 1e-12);
-        assert!((reward(20, 10, 19) - 0.0).abs() < 1e-12);
-        assert!((reward(15, 10, 19) - 0.5).abs() < 1e-12);
+        assert!((reward(10, 10, 19, 100) - 1.0).abs() < 1e-12);
+        assert!((reward(20, 10, 19, 100) - 0.0).abs() < 1e-12);
+        assert!((reward(15, 10, 19, 100) - 0.5).abs() < 1e-12);
         REWARD.store(1, std::sync::atomic::Ordering::Relaxed);
-        assert!((reward(15, 10, 19) - 0.75).abs() < 1e-12);
+        assert!((reward(15, 10, 19, 100) - 0.75).abs() < 1e-12);
         REWARD.store(2, std::sync::atomic::Ordering::Relaxed);
-        assert!((reward(15, 10, 19) - 0.25).abs() < 1e-12);
+        assert!((reward(15, 10, 19, 100) - 0.25).abs() < 1e-12);
+        // npow: one colour above lb on a big graph costs a factor ~e
+        REWARD.store(3, std::sync::atomic::Ordering::Relaxed);
+        assert!((reward(10, 10, 19, 1000) - 1.0).abs() < 1e-12);
+        assert!((reward(11, 10, 19, 1000) - (-1.0f64).exp()).abs() < 0.01);
+        REWARD.store(6, std::sync::atomic::Ordering::Relaxed); // npow4
+        assert!((reward(11, 10, 19, 1000) - (-0.25f64).exp()).abs() < 0.01);
         REWARD.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
