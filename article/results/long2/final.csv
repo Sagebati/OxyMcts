@@ -1,1 +1,9 @@
 instance,n,m,method,run,ub,iters
+queen13_13,169,3328,hea,0,14,19908
+DSJR500.1c,500,121275,tabucol,0,87,3
+queen15_15,225,5180,mcts_consensus_elitetabu_c0.5,1,17,2658
+le450_25d,450,17425,mcts_topk_elitetabu_c0.5,0,26,1375
+queen13_13,169,3328,hea,1,14,20286
+DSJR500.1c,500,121275,tabucol,1,87,3
+queen15_15,225,5180,mcts_consensus_elitetabu_c0.5,2,17,2632
+le450_25d,450,17425,mcts_topk_elitetabu_c0.5,1,26,1381
