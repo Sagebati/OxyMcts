@@ -103,6 +103,38 @@ impl Playout<ZykovState> for EliteTabuPlayout {
     }
 }
 
+// Transposition cache: reduced graph (canon_hash) -> bound found by the playout on it.
+// Different move orders reach the same graph; the expensive playout then runs once per graph.
+thread_local! {
+    static CACHE: RefCell<std::collections::HashMap<u128, usize>> = RefCell::new(Default::default());
+    static CACHE_STATS: Cell<(u64, u64)> = Cell::new((0, 0)); // (hits, misses)
+}
+const CACHE_CAP: usize = 4_000_000; // ~100 MB of entries at most
+fn cache_reset() {
+    CACHE.with(|c| c.borrow_mut().clear());
+    CACHE_STATS.with(|s| s.set((0, 0)));
+}
+/// Wraps a playout: if this reduced graph was already simulated, reuse its bound instead of
+/// running the playout again. The cached bound is a valid colouring bound (it was found on
+/// exactly this graph), and the reward of a given graph becomes a fixed value.
+pub struct Cached<P>(std::marker::PhantomData<P>);
+impl<P: Playout<ZykovState, Args = ()>> Playout<ZykovState> for Cached<P> {
+    type Args = ();
+    fn playout(mut s: ZykovState, _: ()) -> ZykovState {
+        if s.is_final() { return s; }
+        let h = s.canon_hash();
+        if let Some(ub) = CACHE.with(|c| c.borrow().get(&h).copied()) {
+            CACHE_STATS.with(|st| { let (a, b) = st.get(); st.set((a + 1, b)) });
+            s.forced_ub = Some(ub);
+            return s;
+        }
+        CACHE_STATS.with(|st| { let (a, b) = st.get(); st.set((a, b + 1)) });
+        let s = P::playout(s, ());
+        CACHE.with(|c| { let mut c = c.borrow_mut(); if c.len() < CACHE_CAP { c.insert(h, s.ub()); } });
+        s
+    }
+}
+
 type TP = DefaultLazyTreePolicy<ZykovState, ZykovEvaluator, (), f64>;
 /// Progressive widening (K = 1, alpha = 0.5) over best-first ranked moves.
 type PW = ProgressiveWideningTreePolicy<ZykovState, ZykovEvaluator, (), f64, DefaultWidening>;
@@ -141,7 +173,7 @@ pub enum Method {
     Mcts(Branching, PlayoutKind, f64),
 }
 #[derive(Clone, Copy, Debug)]
-pub enum PlayoutKind { Random, Greedy, Dsatur, Tabu, EliteTabu }
+pub enum PlayoutKind { Random, Greedy, Dsatur, Tabu, EliteTabu, DsaturCached, EliteTabuCached }
 
 impl Method {
     fn name(&self) -> String {
@@ -163,6 +195,7 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
     BEST.with(|b| b.set(usize::MAX));
     TRACE.with(|t| t.borrow_mut().clear());
     sota::elite_reset();
+    cache_reset();
     START.with(|s| s.set(Some(Instant::now())));
     let start = START.with(|s| s.get().unwrap());
     let mut rng = thread_rng();
@@ -227,6 +260,8 @@ fn run(m: Method, g: &Graph, budget: Duration) -> (usize, u64) {
                 PlayoutKind::Dsatur => run_mcts::<DsaturPlayout>(&root, c, budget),
                 PlayoutKind::Tabu => run_mcts::<TabuPlayout>(&root, c, budget),
                 PlayoutKind::EliteTabu => run_mcts::<EliteTabuPlayout>(&root, c, budget),
+                PlayoutKind::DsaturCached => run_mcts::<Cached<DsaturPlayout>>(&root, c, budget),
+                PlayoutKind::EliteTabuCached => run_mcts::<Cached<EliteTabuPlayout>>(&root, c, budget),
             }
         }
     }
@@ -279,6 +314,10 @@ fn main() {
     // heuristic top-K candidate list + progressive widening
     methods.push(Method::Mcts(Branching::TopK, PlayoutKind::Dsatur, c0));
     methods.push(Method::Mcts(Branching::TopK, PlayoutKind::EliteTabu, c0));
+    // same, with the transposition cache on the playout
+    methods.push(Method::Mcts(Branching::Degree, PlayoutKind::DsaturCached, c0));
+    methods.push(Method::Mcts(Branching::TopK, PlayoutKind::DsaturCached, c0));
+    methods.push(Method::Mcts(Branching::TopK, PlayoutKind::EliteTabuCached, c0));
     methods.push(Method::Hea);
     if !method_filter.is_empty() {
         methods.retain(|m| method_filter.split(',').any(|f| f == m.name()));
@@ -335,7 +374,9 @@ fn main() {
             buf += &format!("{name},{},{r},end,{total:.6},{ub}\n", m.name());
             f.write_all(buf.as_bytes()).unwrap();
         }
-        eprintln!("{name} {} run{r}: ub={ub} iters={it}", m.name());
+        let (h, mi) = CACHE_STATS.with(|s| s.get());
+        let cache = if h + mi > 0 { format!(" cache_hits={h}/{} ({:.1}%)", h + mi, 100.0 * h as f64 / (h + mi) as f64) } else { String::new() };
+        eprintln!("{name} {} run{r}: ub={ub} iters={it}{cache}", m.name());
         writeln!(file.lock().unwrap(), "{name},{},{},{},{},{ub},{it}", g.n, g.m, m.name(), r).unwrap();
     });
 }
@@ -386,6 +427,44 @@ mod tests {
             let (ub, _) = run(m, &g, Duration::from_millis(2000));
             assert!(ub >= 7, "{:?} gave {}", m, ub);
         }
+    }
+
+    /// The hash does not depend on the order of commuting moves, and differs for different graphs.
+    #[test]
+    fn canon_hash_is_order_independent() {
+        let p = "data/dimacs/queen6_6.col";
+        if !std::path::Path::new(p).exists() { return; }
+        let g = Graph::parse_dimacs(p);
+        let root = ZykovState::new(&g, Branching::Full);
+        let mv = root.legals_moves();
+        let (a, b) = (mv.iter().find(|m| m.contract).unwrap().clone(), mv.iter().rev().find(|m| m.contract && !(m.u == mv[0].u || m.v == mv[0].u || m.u == mv[0].v || m.v == mv[0].v)).unwrap().clone());
+        let (mut s1, mut s2) = (root.clone(), root.clone());
+        s1.do_move(&a); s1.do_move(&b);
+        s2.do_move(&b); s2.do_move(&a);
+        assert_eq!(s1.canon_hash(), s2.canon_hash());
+        assert_ne!(s1.canon_hash(), root.canon_hash());
+        // incremental hash = hash recomputed from scratch, along random walks
+        let mut rng = thread_rng();
+        for _ in 0..20 {
+            let mut s = root.clone();
+            for _ in 0..30 {
+                let mv = s.legals_moves();
+                if mv.is_empty() { break; }
+                s.do_move(&mv[rng.gen_range(0..mv.len())]);
+                assert_eq!(s.canon_hash(), s.zobrist_from_scratch());
+            }
+        }
+        let mut s3 = root.clone(); s3.do_move(&a);
+        assert_ne!(s1.canon_hash(), s3.canon_hash());
+    }
+
+    #[test]
+    fn cached_mcts_runs() {
+        let p = "data/dimacs/myciel4.col";
+        if !std::path::Path::new(p).exists() { return; }
+        let g = Graph::parse_dimacs(p);
+        let (ub, it) = run(Method::Mcts(Branching::TopK, PlayoutKind::DsaturCached, 0.5), &g, Duration::from_millis(300));
+        assert!(ub >= 5 && it > 0);
     }
 
     #[test]

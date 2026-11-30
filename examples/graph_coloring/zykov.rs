@@ -88,6 +88,20 @@ pub struct ZykovState {
     /// reward normalisation: DSATUR bound and clique lower bound at the root
     pub ub0: usize,
     pub lb: usize,
+    /// `lab[u]` = smallest original vertex merged into alive vertex `u` (order-independent name)
+    pub lab: Vec<u16>,
+    /// Zobrist hash of the reduced graph over the `lab` names, updated at each move
+    pub zh: u128,
+}
+
+/// 128-bit Zobrist key of an edge {a, b} (or of a vertex: b = u16::MAX), from splitmix64.
+#[inline]
+fn zkey(a: u16, b: u16) -> u128 {
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let mix = |mut x: u64| { x = x.wrapping_add(0x9e37_79b9_7f4a_7c15); x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                             x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); x ^ (x >> 31) };
+    let k = ((a as u64) << 16) | b as u64;
+    ((mix(k) as u128) << 64) | mix(k ^ 0xdead_beef_0000_0000) as u128
 }
 
 #[inline]
@@ -124,7 +138,10 @@ impl ZykovState {
             branching,
             ub0: g.n,
             lb: 1,
+            lab: (0..g.n as u16).collect(),
+            zh: 0,
         };
+        s.zh = s.zobrist_from_scratch();
         s.clique = s.compute_clique();
         s.lb = s.greedy_clique();
         s.ub0 = crate::heuristics::dsatur(&s, &mut rand::thread_rng(), false).0;
@@ -150,6 +167,24 @@ impl ZykovState {
     pub fn find(&self, mut v: usize) -> usize {
         while self.rep[v] as usize != v { v = self.rep[v] as usize; }
         v
+    }
+    /// Hash of the reduced graph, independent of the order in which the moves were played: vertices
+    /// are named by the smallest original vertex they absorbed, and the hash is the XOR of a random
+    /// key per vertex and per edge (Zobrist). Two move sequences reaching the same graph (contract ab
+    /// then cd, or cd then ab) get the same hash. Maintained incrementally by `do_move`.
+    pub fn canon_hash(&self) -> u128 { self.zh }
+    pub fn zobrist_from_scratch(&self) -> u128 {
+        let mut h = 0u128;
+        for u in self.alive_vertices() {
+            h ^= zkey(self.lab[u], u16::MAX);
+            for w in bits(self.row(u)).filter(|&w| w > u) { h ^= zkey(self.lab[u], self.lab[w]); }
+        }
+        h
+    }
+    fn zobrist_star(&self, u: usize) -> u128 {
+        let mut h = zkey(self.lab[u], u16::MAX);
+        for w in bits(self.row(u)) { h ^= zkey(self.lab[u], self.lab[w]); }
+        h
     }
     pub fn ub(&self) -> usize {
         self.forced_ub.unwrap_or(self.n_alive)
@@ -306,7 +341,8 @@ impl GameTrait for ZykovState {
         let (u, v) = (m.u as usize, m.v as usize);
         let w = self.words;
         if m.contract {
-            // merge v into u
+            // merge v into u (non-adjacent): remove the stars of u and v from the hash, re-add u's
+            self.zh ^= self.zobrist_star(u) ^ self.zobrist_star(v);
             let nv: Vec<usize> = bits(self.row(v)).collect();
             for x in nv {
                 self.adj[x * w + v / 64] &= !(1 << (v % 64));
@@ -319,9 +355,12 @@ impl GameTrait for ZykovState {
             self.alive[v / 64] &= !(1 << (v % 64));
             self.rep[v] = u as u16;
             self.n_alive -= 1;
+            self.lab[u] = self.lab[u].min(self.lab[v]);
+            self.zh ^= self.zobrist_star(u);
         } else {
             self.adj[u * w + v / 64] |= 1 << (v % 64);
             self.adj[v * w + u / 64] |= 1 << (u % 64);
+            self.zh ^= zkey(self.lab[u], self.lab[v]);
         }
         self.clique = self.compute_clique();
     }
