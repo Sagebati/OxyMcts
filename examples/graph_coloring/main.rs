@@ -304,8 +304,14 @@ fn main() {
         }
     }
     // Resumable: results are appended as they complete; finished (instance, method, run) are skipped.
-    let done: std::collections::HashSet<String> = std::fs::read_to_string(&out).unwrap_or_default()
-        .lines().skip(1).filter_map(|l| { let c: Vec<&str> = l.split(',').collect(); (c.len() >= 7).then(|| format!("{},{},{}", c[0], c[3], c[4])) }).collect();
+    let keys = |path: &str| -> std::collections::HashSet<String> {
+        std::fs::read_to_string(path).unwrap_or_default().lines().skip(1)
+            .filter_map(|l| { let c: Vec<&str> = l.split(',').collect(); (c.len() >= 7).then(|| format!("{},{},{}", c[0], c[3], c[4])) }).collect()
+    };
+    let done = keys(&out);
+    // Reference results stored once (scripts/store_reference.py) are never recomputed.
+    let reference = match arg(&args, "--reference", "").as_str() { "" => Default::default(), d => keys(&format!("{d}/final.csv")) };
+    if !reference.is_empty() { eprintln!("{} runs taken from the reference store", reference.len()); }
     let file = std::sync::Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&out).unwrap());
     if done.is_empty() { writeln!(file.lock().unwrap(), "instance,n,m,method,run,ub,iters").unwrap(); }
     let tfile = (!trace_out.is_empty()).then(|| {
@@ -316,7 +322,8 @@ fn main() {
     });
     tasks.par_iter().for_each(|&(i, m, r)| {
         let (name, g) = &insts[i];
-        if done.contains(&format!("{},{},{}", name, m.name(), r)) { return; }
+        let key = format!("{},{},{}", name, m.name(), r);
+        if done.contains(&key) || reference.contains(&key) { return; }
         TARGET.with(|t| t.set(*targets.get(name).unwrap_or(&0)));
         TABU_ITERS.with(|t| t.set(tabu_iters));
         let (ub, it) = run(m, g, budget);

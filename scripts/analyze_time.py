@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Time-to-chi analysis of article/results/time/trace.csv (anytime traces)."""
-import sys
+import sys, os
 import numpy as np, pandas as pd
 from scipy.stats import wilcoxon
 import matplotlib; matplotlib.use("Agg")
@@ -9,7 +9,11 @@ import matplotlib.pyplot as plt
 D = sys.argv[1] if len(sys.argv) > 1 else "article/results/time"
 BUDGET = float(sys.argv[2]) if len(sys.argv) > 2 else 20.0
 best = pd.read_csv("data/targets.csv", header=None, names=["instance", "chi"]).set_index("instance").chi
+REF = sys.argv[3] if len(sys.argv) > 3 else f"data/reference/{BUDGET:g}s"  # stored TabuCol/HEA runs
 tr = pd.read_csv(f"{D}/trace.csv")
+if os.path.exists(f"{REF}/trace.csv"):
+    ref = pd.read_csv(f"{REF}/trace.csv")
+    tr = pd.concat([tr, ref[~ref.method.isin(set(tr.method))]])  # results in D take precedence
 imp, end = tr[tr.kind == "imp"].copy(), tr[tr.kind == "end"].copy()
 imp["gap"] = imp.ub - imp.instance.map(best)
 end["gap"] = end.ub - end.instance.map(best)
@@ -64,7 +68,9 @@ P(pd.DataFrame([h2h(A, b, med0) for b in methods if b != A] +
 
 # exact solver
 ex = end[end.method == "exact_dsatur_bb"]
-fin = pd.read_csv(f"{D}/final.csv"); exf = fin[fin.method == "exact_dsatur_bb"].set_index("instance")
+fin = pd.read_csv(f"{D}/final.csv")
+if os.path.exists(f"{REF}/final.csv"): fin = pd.concat([fin, pd.read_csv(f"{REF}/final.csv")])
+exf = fin[fin.method == "exact_dsatur_bb"].set_index("instance")
 proved = exf.iters == 1
 P(f"## Exact DSATUR branch and bound\n\nProved optimal within {BUDGET:.0f}s on {proved.sum()}/{len(exf)} instances "
   f"(median proof time {ex.set_index('instance').t[proved[proved].index].median():.3f}s).\n")

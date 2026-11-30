@@ -7,3 +7,11 @@ queen13_13,169,3328,hea,1,14,20286
 DSJR500.1c,500,121275,tabucol,1,87,3
 queen15_15,225,5180,mcts_consensus_elitetabu_c0.5,2,17,2632
 le450_25d,450,17425,mcts_topk_elitetabu_c0.5,1,26,1381
+queen13_13,169,3328,hea,2,14,18756
+DSJR500.1c,500,121275,tabucol,2,87,3
+queen15_15,225,5180,mcts_topk_elitetabu_c0.5,0,16,1551
+le450_25d,450,17425,mcts_topk_elitetabu_c0.5,2,26,1277
+queen14_14,196,4186,tabucol,0,15,6
+DSJR500.1c,500,121275,mcts_consensus_elitetabu_c0.5,0,86,35088
+queen15_15,225,5180,mcts_topk_elitetabu_c0.5,1,17,2256
+le450_25d,450,17425,hea,0,26,3322
