@@ -3,3 +3,116 @@ le450_25d mcts_topk_dsaturcached_c0.5 run1: ub=27 iters=25135 cache_hits=16342/2
 DSJR500.1c mcts_topk_dsatur_c0.5 run0: ub=87 iters=66013
 queen13_13 mcts_topk_elitetabucached_c0.5 run0: ub=14 iters=1114 cache_hits=248/1114 (22.3%)
 queen15_15 mcts_topk_dsaturcached_c0.5 run0: ub=18 iters=119400 cache_hits=91712/119400 (76.8%)
+le450_25d mcts_topk_dsaturcached_c0.5 run2: ub=27 iters=25525 cache_hits=16587/25525 (65.0%)
+DSJR500.1c mcts_topk_dsatur_c0.5 run1: ub=87 iters=67376
+queen15_15 mcts_topk_dsaturcached_c0.5 run1: ub=18 iters=119261 cache_hits=91607/119261 (76.8%)
+queen13_13 mcts_topk_elitetabucached_c0.5 run1: ub=14 iters=1011 cache_hits=145/1011 (14.3%)
+le450_25d mcts_topk_elitetabucached_c0.5 run0: ub=26 iters=987 cache_hits=283/987 (28.7%)
+DSJR500.1c mcts_topk_dsatur_c0.5 run2: ub=87 iters=71007
+queen15_15 mcts_topk_dsaturcached_c0.5 run2: ub=18 iters=124709 cache_hits=95949/124709 (76.9%)
+queen13_13 mcts_topk_elitetabucached_c0.5 run2: ub=14 iters=1567 cache_hits=637/1567 (40.7%)
+le450_25d mcts_topk_elitetabucached_c0.5 run1: ub=26 iters=1298 cache_hits=495/1298 (38.1%)
+DSJR500.1c mcts_topk_dsaturcached_c0.5 run0: ub=87 iters=159674 cache_hits=140156/159674 (87.8%)
+queen14_14 mcts_topk_dsatur_c0.5 run0: ub=17 iters=124360
+queen15_15 mcts_topk_elitetabucached_c0.5 run0: ub=16 iters=1487 cache_hits=403/1487 (27.1%)
+DSJR500.1c mcts_topk_dsaturcached_c0.5 run1: ub=87 iters=161047 cache_hits=141417/161047 (87.8%)
+queen14_14 mcts_topk_dsatur_c0.5 run1: ub=17 iters=126326
+le450_25d mcts_topk_elitetabucached_c0.5 run2: ub=26 iters=1242 cache_hits=544/1242 (43.8%)
+queen15_15 mcts_topk_elitetabucached_c0.5 run1: ub=16 iters=2659 cache_hits=1509/2659 (56.8%)
+DSJR500.1c mcts_topk_dsaturcached_c0.5 run2: ub=87 iters=160654 cache_hits=141056/160654 (87.8%)
+queen14_14 mcts_topk_dsatur_c0.5 run2: ub=17 iters=124755
+queen15_15 mcts_topk_elitetabucached_c0.5 run2: ub=17 iters=2423 cache_hits=1061/2423 (43.8%)
+queen11_11 mcts_topk_dsatur_c0.5 run0: ub=13 iters=320311
+DSJR500.1c mcts_topk_elitetabucached_c0.5 run0: ub=86 iters=1776 cache_hits=1148/1776 (64.6%)
+queen16_16 mcts_topk_dsatur_c0.5 run0: ub=19 iters=75366
+queen14_14 mcts_topk_dsaturcached_c0.5 run0: ub=17 iters=163963 cache_hits=123766/163963 (75.5%)
+queen11_11 mcts_topk_dsatur_c0.5 run1: ub=13 iters=319073
+queen16_16 mcts_topk_dsatur_c0.5 run1: ub=19 iters=74753
+DSJR500.1c mcts_topk_elitetabucached_c0.5 run1: ub=87 iters=1547 cache_hits=995/1547 (64.3%)
+queen14_14 mcts_topk_dsaturcached_c0.5 run1: ub=17 iters=157147 cache_hits=118516/157147 (75.4%)
+queen11_11 mcts_topk_dsatur_c0.5 run2: ub=13 iters=317910
+DSJR500.1c mcts_topk_elitetabucached_c0.5 run2: ub=86 iters=1639 cache_hits=1074/1639 (65.5%)
+queen16_16 mcts_topk_dsatur_c0.5 run2: ub=19 iters=73718
+queen14_14 mcts_topk_dsaturcached_c0.5 run2: ub=17 iters=161734 cache_hits=122046/161734 (75.5%)
+queen11_11 mcts_topk_dsaturcached_c0.5 run0: ub=13 iters=434197 cache_hits=348739/434197 (80.3%)
+DSJR500.5 mcts_topk_dsatur_c0.5 run0: ub=126 iters=19477
+queen16_16 mcts_topk_dsaturcached_c0.5 run0: ub=19 iters=95894 cache_hits=72087/95894 (75.2%)
+queen14_14 mcts_topk_elitetabucached_c0.5 run0: ub=15 iters=1040 cache_hits=189/1040 (18.2%)
+queen11_11 mcts_topk_dsaturcached_c0.5 run1: ub=13 iters=436790 cache_hits=351015/436790 (80.4%)
+DSJR500.5 mcts_topk_dsatur_c0.5 run1: ub=126 iters=19166
+queen16_16 mcts_topk_dsaturcached_c0.5 run1: ub=19 iters=95829 cache_hits=72032/95829 (75.2%)
+queen14_14 mcts_topk_elitetabucached_c0.5 run1: ub=15 iters=1153 cache_hits=326/1153 (28.3%)
+queen11_11 mcts_topk_dsaturcached_c0.5 run2: ub=13 iters=437575 cache_hits=351745/437575 (80.4%)
+DSJR500.5 mcts_topk_dsatur_c0.5 run2: ub=126 iters=19150
+queen16_16 mcts_topk_dsaturcached_c0.5 run2: ub=19 iters=95556 cache_hits=71812/95556 (75.2%)
+queen14_14 mcts_topk_elitetabucached_c0.5 run2: ub=15 iters=1362 cache_hits=386/1362 (28.3%)
+queen11_11 mcts_topk_elitetabucached_c0.5 run0: ub=12 iters=1344 cache_hits=333/1344 (24.8%)
+DSJR500.5 mcts_topk_dsaturcached_c0.5 run0: ub=126 iters=23677 cache_hits=15028/23677 (63.5%)
+queen16_16 mcts_topk_elitetabucached_c0.5 run0: ub=18 iters=2376 cache_hits=1231/2376 (51.8%)
+queen15_15 mcts_topk_dsatur_c0.5 run0: ub=18 iters=94048
+queen11_11 mcts_topk_elitetabucached_c0.5 run1: ub=12 iters=1330 cache_hits=359/1330 (27.0%)
+DSJR500.5 mcts_topk_dsaturcached_c0.5 run1: ub=126 iters=24244 cache_hits=15422/24244 (63.6%)
+queen16_16 mcts_topk_elitetabucached_c0.5 run1: ub=18 iters=2076 cache_hits=918/2076 (44.2%)
+queen15_15 mcts_topk_dsatur_c0.5 run1: ub=18 iters=97255
+queen11_11 mcts_topk_elitetabucached_c0.5 run2: ub=12 iters=1781 cache_hits=729/1781 (40.9%)
+DSJR500.5 mcts_topk_dsaturcached_c0.5 run2: ub=126 iters=24443 cache_hits=15566/24443 (63.7%)
+queen16_16 mcts_topk_elitetabucached_c0.5 run2: ub=18 iters=1816 cache_hits=595/1816 (32.8%)
+queen15_15 mcts_topk_dsatur_c0.5 run2: ub=18 iters=95175
+queen12_12 mcts_topk_dsatur_c0.5 run0: ub=15 iters=223317
+DSJR500.5 mcts_topk_elitetabucached_c0.5 run0: ub=126 iters=730 cache_hits=271/730 (37.1%)
+le450_15c mcts_topk_dsatur_c0.5 run2: ub=23 iters=21282
+flat300_28_0 mcts_topk_dsaturcached_c0.5 run0: ub=39 iters=58093 cache_hits=35642/58093 (61.4%)
+queen12_12 mcts_topk_dsatur_c0.5 run1: ub=15 iters=221204
+le450_15c mcts_topk_dsaturcached_c0.5 run0: ub=23 iters=25289 cache_hits=15507/25289 (61.3%)
+DSJR500.5 mcts_topk_elitetabucached_c0.5 run1: ub=127 iters=833 cache_hits=244/833 (29.3%)
+flat300_28_0 mcts_topk_dsaturcached_c0.5 run1: ub=39 iters=59632 cache_hits=36736/59632 (61.6%)
+queen12_12 mcts_topk_dsatur_c0.5 run2: ub=15 iters=223322
+le450_15c mcts_topk_dsaturcached_c0.5 run1: ub=23 iters=25888 cache_hits=15906/25888 (61.4%)
+flat300_28_0 mcts_topk_dsaturcached_c0.5 run2: ub=39 iters=60257 cache_hits=37171/60257 (61.7%)
+DSJR500.5 mcts_topk_elitetabucached_c0.5 run2: ub=126 iters=892 cache_hits=311/892 (34.9%)
+queen12_12 mcts_topk_dsaturcached_c0.5 run0: ub=15 iters=300562 cache_hits=224681/300562 (74.8%)
+le450_15c mcts_topk_dsaturcached_c0.5 run2: ub=23 iters=25305 cache_hits=15519/25305 (61.3%)
+flat300_28_0 mcts_topk_dsatur_c0.5 run0: ub=39 iters=45279
+flat300_28_0 mcts_topk_elitetabucached_c0.5 run0: ub=32 iters=944 cache_hits=301/944 (31.9%)
+queen12_12 mcts_topk_dsaturcached_c0.5 run1: ub=15 iters=292171 cache_hits=218170/292171 (74.7%)
+le450_15c mcts_topk_elitetabucached_c0.5 run0: ub=17 iters=1977 cache_hits=720/1977 (36.4%)
+flat300_28_0 mcts_topk_dsatur_c0.5 run1: ub=39 iters=45456
+flat300_28_0 mcts_topk_elitetabucached_c0.5 run1: ub=32 iters=634 cache_hits=65/634 (10.3%)
+queen12_12 mcts_topk_dsaturcached_c0.5 run2: ub=15 iters=293281 cache_hits=219007/293281 (74.7%)
+le450_15c mcts_topk_elitetabucached_c0.5 run1: ub=16 iters=1904 cache_hits=871/1904 (45.7%)
+flat300_28_0 mcts_topk_dsatur_c0.5 run2: ub=39 iters=45066
+flat300_28_0 mcts_topk_elitetabucached_c0.5 run2: ub=32 iters=731 cache_hits=183/731 (25.0%)
+queen12_12 mcts_topk_elitetabucached_c0.5 run0: ub=13 iters=1686 cache_hits=714/1686 (42.3%)
+le450_15c mcts_topk_elitetabucached_c0.5 run2: ub=21 iters=1422 cache_hits=540/1422 (38.0%)
+le450_15c mcts_topk_dsatur_c0.5 run0: ub=23 iters=22044
+queen12_12 mcts_topk_elitetabucached_c0.5 run1: ub=13 iters=1850 cache_hits=855/1850 (46.2%)
+le450_15d mcts_topk_elitetabucached_c0.5 run1: ub=16 iters=2474 cache_hits=1054/2474 (42.6%)
+le450_15d mcts_topk_dsatur_c0.5 run0: ub=23 iters=22129
+le450_15c mcts_topk_dsatur_c0.5 run1: ub=23 iters=22341
+queen12_12 mcts_topk_elitetabucached_c0.5 run2: ub=13 iters=1590 cache_hits=601/1590 (37.8%)
+le450_15d mcts_topk_elitetabucached_c0.5 run2: ub=17 iters=1747 cache_hits=743/1747 (42.5%)
+le450_15d mcts_topk_dsatur_c0.5 run1: ub=23 iters=22876
+queen13_13 mcts_topk_dsatur_c0.5 run2: ub=16 iters=173320
+queen13_13 mcts_topk_dsatur_c0.5 run0: ub=16 iters=167343
+le450_25c mcts_topk_dsatur_c0.5 run0: ub=27 iters=21726
+le450_15d mcts_topk_dsatur_c0.5 run2: ub=23 iters=21872
+queen13_13 mcts_topk_dsaturcached_c0.5 run0: ub=16 iters=209634 cache_hits=157454/209634 (75.1%)
+queen13_13 mcts_topk_dsatur_c0.5 run1: ub=16 iters=161324
+le450_25c mcts_topk_dsatur_c0.5 run1: ub=27 iters=21098
+le450_15d mcts_topk_dsaturcached_c0.5 run0: ub=23 iters=24864 cache_hits=17595/24864 (70.8%)
+queen13_13 mcts_topk_dsaturcached_c0.5 run1: ub=16 iters=210387 cache_hits=158007/210387 (75.1%)
+le450_15d mcts_topk_dsaturcached_c0.5 run2: ub=23 iters=25959 cache_hits=18397/25959 (70.9%)
+le450_25c mcts_topk_dsatur_c0.5 run2: ub=27 iters=20506
+le450_15d mcts_topk_dsaturcached_c0.5 run1: ub=23 iters=25307 cache_hits=17913/25307 (70.8%)
+queen13_13 mcts_topk_dsaturcached_c0.5 run2: ub=16 iters=199794 cache_hits=149946/199794 (75.1%)
+le450_15d mcts_topk_elitetabucached_c0.5 run0: ub=17 iters=1834 cache_hits=797/1834 (43.5%)
+le450_25c mcts_topk_dsaturcached_c0.5 run0: ub=27 iters=23137 cache_hits=15945/23137 (68.9%)
+le450_25c mcts_topk_dsaturcached_c0.5 run2: ub=27 iters=26765 cache_hits=18704/26765 (69.9%)
+le450_25c mcts_topk_dsaturcached_c0.5 run1: ub=27 iters=26173 cache_hits=18249/26173 (69.7%)
+le450_25d mcts_topk_dsatur_c0.5 run0: ub=27 iters=22077
+le450_25d mcts_topk_dsatur_c0.5 run2: ub=27 iters=21005
+le450_25c mcts_topk_elitetabucached_c0.5 run0: ub=26 iters=988 cache_hits=284/988 (28.7%)
+le450_25d mcts_topk_dsatur_c0.5 run1: ub=27 iters=21993
+le450_25d mcts_topk_dsaturcached_c0.5 run0: ub=27 iters=25750 cache_hits=16756/25750 (65.1%)
+le450_25c mcts_topk_elitetabucached_c0.5 run1: ub=26 iters=1295 cache_hits=443/1295 (34.2%)
+le450_25c mcts_topk_elitetabucached_c0.5 run2: ub=26 iters=1154 cache_hits=353/1154 (30.6%)
