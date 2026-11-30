@@ -55,6 +55,13 @@ for B in budgets:
 P("## Mean gap to chi on the hard instances, by budget\n")
 P(pd.DataFrame(summary).rename(columns=lambda b: f"{b:g} s").round(2).to_markdown() + "\n")
 B = max(budgets); v = at(B); hard = v.index[(v.get("dsatur", v.min(axis=1)) - chi.reindex(v.index)) > 0]
-tab = pd.concat([chi.reindex(hard).rename("chi")] + [at(b).loc[hard].round(1).add_suffix(f" @{b:g}s") for b in budgets], axis=1)
-P(f"## Per instance (hard instances)\n"); P(tab.to_markdown() + "\n")
+short = {"dsatur": "DSATUR", "exact_dsatur_bb": "exact B&B", "mcts_degree_dsatur_c0.5": "MCTS (report)",
+         "mcts_topk_elitetabu_c0.5": "MCTS hybrid", "tabucol": "TabuCol", "hea": "HEA"}
+cell = lambda x, c: f"{x:g} ({x - c:+.1f})" if x != c else f"{x:g} (=)"
+for b in budgets:
+    vb = at(b).loc[hard, [m for m in methods if m in at(b)]].round(1)
+    c = chi.reindex(hard)
+    tab = vb.apply(lambda col: [cell(x, ci) for x, ci in zip(col, c)]).rename(columns=lambda m: short.get(m, m))
+    tab.insert(0, "chi", c)
+    P(f"## Per instance at {b:g} s: colours (delta from chi), mean over runs\n"); P(tab.to_markdown() + "\n")
 out = "\n".join(L); open(f"{D}/budgets.md", "w").write(out); print(out)
