@@ -236,3 +236,4 @@ le450_25c mcts_topk_elitetabu_c0.5_rnpow4 run2: ub=26 iters=717
 queen16_16 mcts_topk_elitetabu_c0.5_rnpow4 run2: ub=18 iters=1210
 le450_15d mcts_topk_elitetabu_c0.5_rnpow4 run1: ub=17 iters=1207
 le450_25d mcts_topk_elitetabu_c0.5_rnpow4 run0: ub=26 iters=997
+13 instances, 1 methods, 3 runs, 60s budget
